@@ -51,7 +51,7 @@ From a terminal:
 ```sh
 npx github:cobolverse/cobgl -I copybooks world.cob > world.frag
 npx github:cobolverse/cobgl --check *.cob
-npx github:cobolverse/cobgl -t c server.cob > server.c && cc -O2 server.c -o server
+npx github:cobolverse/cobgl -t c server.cob > server.c && cc -O2 server.c -o server -lm
 ```
 
 [`examples/`](examples/) is a whole page in 30 lines. Serve this directory and open `/examples/`.

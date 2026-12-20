@@ -29,7 +29,7 @@ test('language.cob as a C subprogram, called by GnuCOBOL, agrees with GnuCOBOL',
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'language.c'), compile(fs.readFileSync(here('language.cob'), 'utf8'), { target: 'c', file: 'language.cob' }).code);
   run('cc', ['-fsyntax-only', '-Wall', '-Wextra', '-Werror', path.join(dir, 'language.c')]);
-  run('cobc', ['-x', '-fstatic-call', '-o', path.join(dir, 'mine'), here('driver.cob'), path.join(dir, 'language.c')]);
+  run('cobc', ['-x', '-fstatic-call', '-o', path.join(dir, 'mine'), here('driver.cob'), path.join(dir, 'language.c'), '-lm']);
   run('cobc', ['-x', '-o', path.join(dir, 'ref'), here('driver.cob'), here('language.cob')]);
   for (const [a, b] of [[1, 2], [-2.5, 0.75], [3, -1], [0, 0], [2.9, 2.9], [-1, 7], [4, 5], [2, 0.125]]) {
     const want = run(path.join(dir, 'ref'), [String(a), String(b)]).trim().split('\n').map(Number);
