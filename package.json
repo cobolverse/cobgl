@@ -8,5 +8,5 @@
   "files": ["src", "bin"],
   "engines": { "node": ">=20" },
   "scripts": { "test": "node --test test/*.test.mjs" },
-  "repository": "github:iladin/cobgl"
+  "repository": "github:cobolverse/cobgl"
 }

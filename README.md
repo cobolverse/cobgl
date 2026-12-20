@@ -47,8 +47,8 @@ With `target: 'js'`, `new Function(code)()` gives you `{ L, RUN }`. Put values i
 From a terminal:
 
 ```sh
-npx github:iladin/cobgl -I copybooks world.cob > world.frag
-npx github:iladin/cobgl --check *.cob
+npx github:cobolverse/cobgl -I copybooks world.cob > world.frag
+npx github:cobolverse/cobgl --check *.cob
 ```
 
 [`examples/`](examples/) is a whole page in 30 lines. Serve this directory and open `/examples/`.
