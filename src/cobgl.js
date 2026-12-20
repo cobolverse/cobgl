@@ -2,6 +2,7 @@
 //
 //   fixed-format COBOL --read--> lines --COPY--> tokens --parse--> tree --+--> GLSL ES 3.00
 //                                                                         +--> JavaScript
+//                                                                         +--> C (a CPU, bytes, the C library)
 //
 // The contract, which is also what GnuCOBOL sees if you CALL the same program
 // once per pixel:
@@ -38,14 +39,17 @@ export function readFixed(source, file) {
     if (ind === '*' || ind === '/' || raw.trim() === '') return;
     if (ind !== ' ') throw new CobolError(`Column 7 holds "${ind}". Only a blank, * or / is supported there.`, { line: i + 1, file });
     let text = raw.slice(7, 72);
-    const c = text.indexOf('*>');
-    if (c >= 0) text = text.slice(0, c);
+    for (let k = 0, q = ''; k < text.length; k++) {      // *> starts a comment, outside a literal
+      if (q) { if (text[k] === q) q = ''; }
+      else if (text[k] === '"' || text[k] === "'") q = text[k];
+      else if (text.startsWith('*>', k)) { text = text.slice(0, k); break; }
+    }
     out.push({ line: i + 1, file, text });
   });
   return out;
 }
 
-const TOKEN = /\s+|==|"[^"]*"|\*\*|<=|>=|<>|\d+\.\d+(?![\w-])|\d+(?![\w-])|[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*|[-+*/=<>():.,;]/y;
+const TOKEN = /\s+|==|[Xx]"[0-9A-Fa-f]*"|[Xx]'[0-9A-Fa-f]*'|"(?:[^"]|"")*"|'(?:[^']|'')*'|\*\*|<=|>=|<>|\d+\.\d+(?![\w-])|\d+(?![\w-])|[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*|[-+*/=<>():.,;]/y;
 
 function lex(lines) {
   const toks = [];
@@ -57,11 +61,24 @@ function lex(lines) {
       if (!m) throw new CobolError(`I can't read "${text.slice(pos, pos + 12).trim()}".`, { line, file });
       const t = m[0];
       if (/^\s/.test(t)) { space = true; pos = TOKEN.lastIndex; continue; }
-      const kind = /^\d+(\.\d+)?$/.test(t) ? 'num' : t[0] === '"' ? 'str' : /^[A-Za-z0-9]/.test(t) ? 'word' : 'punct';
+      const hex = /^[Xx]["']/.test(t);
+      const kind = /^\d+(\.\d+)?$/.test(t) ? 'num' : hex || t[0] === '"' || t[0] === "'" ? 'str' : /^[A-Za-z0-9]/.test(t) ? 'word' : 'punct';
       // Commas and semicolons are noise in COBOL, except between arguments,
       // where the parser asks whether one was there.
       if (t === ',' || t === ';') { if (toks.length) toks.at(-1).comma = true; }
-      else toks.push({ kind, t: kind === 'word' ? t.toUpperCase() : t, line, file, col: pos + 8, space });
+      else {
+        const tok = { kind, t: kind === 'word' ? t.toUpperCase() : t, line, file, col: pos + 8, space };
+        // A literal's bytes, one character per byte. X"0D0A" is two of them.
+        if (kind === 'str') {
+          if (hex) {
+            const h = t.slice(2, -1);
+            if (h.length % 2) throw new CobolError(`${t} has an odd number of hex digits.`, { line, file });
+            tok.v = h.replace(/../g, b => String.fromCharCode(parseInt(b, 16)));
+          } else tok.v = t.slice(1, -1).replaceAll(t[0] + t[0], t[0]);
+          if ([...tok.v].some(ch => ch.charCodeAt(0) > 255)) throw new CobolError(`${t} holds a character that isn't one byte. Write it in X"..." instead.`, { line, file });
+        }
+        toks.push(tok);
+      }
       pos = TOKEN.lastIndex; space = false;
     }
     // GnuCOBOL drops a comma at the end of a line, so MIN(A,  with  - B)  under it
@@ -116,10 +133,17 @@ function expand(source, file, books, used, depth = 0) {
 /* ------------------------------------------------------------------ parser */
 
 const VERBS = new Set(['MOVE', 'COMPUTE', 'ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE', 'IF', 'EVALUATE', 'PERFORM',
-  'SET', 'INITIALIZE', 'CONTINUE', 'EXIT', 'GOBACK']);
+  'SET', 'INITIALIZE', 'CONTINUE', 'EXIT', 'GOBACK', 'CALL', 'DISPLAY', 'STOP', 'INSPECT']);
 const FUNCS = { SIN: 1, COS: 1, TAN: 1, ASIN: 1, ACOS: 1, ATAN: 1, SQRT: 1, ABS: 1, EXP: 1, LOG: 1, INTEGER: 1,
   'INTEGER-PART': 1, 'FRACTION-PART': 1, SIGN: 1, MOD: 2, REM: 2, MIN: 0, MAX: 0, PI: -1, E: -1 };
 const FIGURATIVE = { ZERO: 0, ZEROS: 0, ZEROES: 0 };
+// The figurative constants that are text: as many of the byte as the field holds.
+const FIG_TEXT = { SPACE: ' ', SPACES: ' ', 'LOW-VALUE': '\0', 'LOW-VALUES': '\0', 'HIGH-VALUE': '\xff', 'HIGH-VALUES': '\xff',
+  QUOTE: '"', QUOTES: '"' };
+// USAGE words for binary integers: bytes and whether they are signed.
+const BINARY = { 'BINARY-CHAR': 1, 'BINARY-SHORT': 2, 'BINARY-LONG': 4, 'BINARY-DOUBLE': 8 };
+const DATA_WORDS = ['PIC', 'PICTURE', 'COMP-1', 'COMP-2', 'COMP-5', 'COMP', 'COMPUTATIONAL', 'BINARY', 'VALUE', 'OCCURS', 'USAGE',
+  'VALUES', 'REDEFINES', ...Object.keys(BINARY)];
 
 class Parser {
   constructor(toks, eofLine, file) {
@@ -129,6 +153,7 @@ class Parser {
     this.conds = new Map();      // level 88
     this.consts = new Map();     // level 78
     this.roots = [];
+    this.all = [];               // every item, in order
     this.paras = new Map();
     this.copied = 0;
   }
@@ -191,7 +216,7 @@ class Parser {
       const lt = this.next(), level = +lt.t;
       const nt = this.p;
       let name = 'FILLER';
-      if (this.p.kind === 'word' && !this.at('PIC', 'PICTURE', 'COMP-1', 'COMP-2', 'COMP-5', 'VALUE', 'OCCURS', 'USAGE', 'VALUES')) name = this.next().t;
+      if (this.p.kind === 'word' && !this.at(...DATA_WORDS)) name = this.next().t;
       if (name !== 'FILLER' && RESERVED.has(name)) this.fail(`${name} is a reserved word. COBOL has ${RESERVED.size} of them.`, nt);
       if (level === 88) {
         const owner = stack.at(-1);
@@ -221,12 +246,23 @@ class Parser {
           this.eat('IS');
           let pic = this.next().t;
           while (!this.p.space && !this.at('.') && this.p.kind !== 'eof') pic += this.next().t;
-          if (!/^S?9+(\(\d+\))?$/.test(pic)) this.fail(`PIC ${pic} isn't supported. A GPU has integers (PIC S9(n)) and floats (COMP-1, COMP-2).`, c);
-          it.type = 'int'; it.pic = pic;
-        } else if (c.t === 'COMP-1' || c.t === 'COMP-2') it.type = 'float';
-        else if (c.t === 'COMP-5' || c.t === 'COMP' || c.t === 'BINARY') it.type ??= 'int';
+          it.pic = pic; it.picTok = c;
+          const count = p => [...p.matchAll(/([X9])(?:\((\d+)\))?/g)].reduce((n, m) => n + (m[2] ? +m[2] : 1), 0);
+          if (/^S?(9(\(\d+\))?)+$/.test(pic)) { it.type = 'int'; it.digits = count(pic); it.signed = pic[0] === 'S'; }
+          else if (/^(X(\(\d+\))?)+$/.test(pic)) { it.type = 'alnum'; it.bytes = count(pic); }
+          else this.fail(`PIC ${pic} isn't supported. cobgl has integers (PIC S9(n)), floats (COMP-1, COMP-2) and text (PIC X(n)).`, c);
+        } else if (c.t === 'COMP-1' || c.t === 'COMP-2') { it.type = 'float'; it.usage = c.t; it.bytes = c.t === 'COMP-1' ? 4 : 8; }
+        else if (c.t === 'COMP-5') { it.type ??= 'int'; it.usage = 'COMP-5'; }
+        else if (c.t === 'COMP' || c.t === 'COMPUTATIONAL' || c.t === 'BINARY') { it.type ??= 'int'; it.usage = 'COMP'; }
+        else if (c.t in BINARY) {
+          it.type = 'int'; it.usage = c.t; it.bytes = BINARY[c.t]; it.signed = true;
+          if (this.eat('UNSIGNED')) it.signed = false; else this.eat('SIGNED');
+        }
         else if (c.t === 'VALUE') { this.eat('IS'); it.value = this.literal(); }
         else if (c.t === 'OCCURS') { it.occurs = +this.constInt(); this.eat('TIMES'); }
+        else if (c.t === 'REDEFINES') {
+          it.redefines = this.next();
+        }
         else this.fail(`${c.t} isn't supported in the DATA DIVISION.`, c);
       }
       this.need('.');
@@ -236,13 +272,22 @@ class Parser {
       if (it.parent) it.parent.kids.push(it); else this.roots.push(it);
       stack.push(it);
       if (name !== 'FILLER') { if (!this.items.has(name)) this.items.set(name, []); this.items.get(name).push(it); }
+      this.all.push(it);
+      if (it.redefines) {
+        // It shares the storage of the item before it at the same level.
+        const sibs = it.parent ? it.parent.kids : this.roots, prev = sibs.slice(0, -1).reverse().find(x => !x.redefines);
+        if (!prev || prev.name !== it.redefines.t) this.fail(`${name} REDEFINES ${it.redefines.t}, which isn't the item before it at level ${lt.t}.`, it.redefines);
+        it.redefines = prev;
+      }
     }
   }
   literal() {
     let sign = 1;
     if (this.eat('-')) sign = -1; else this.eat('+');
     const t = this.next();
-    if (t.kind === 'word' && t.t in FIGURATIVE) return { k: 'num', v: 0, int: true };
+    if (t.kind === 'word' && t.t in FIGURATIVE) return { k: 'num', v: 0, int: true, fig: '0' };
+    if (sign === 1 && t.kind === 'word' && t.t in FIG_TEXT) return { k: 'str', v: FIG_TEXT[t.t], fig: FIG_TEXT[t.t], tok: t };
+    if (sign === 1 && t.kind === 'str') return { k: 'str', v: t.v, tok: t };
     if (t.kind === 'word' && this.consts.has(t.t)) { const c = this.consts.get(t.t); return { ...c, v: sign * c.v }; }
     if (t.kind !== 'num') this.fail(`Expected a number but found ${t.t}.`, t);
     return { k: 'num', v: sign * +t.t, int: !t.t.includes('.') };
@@ -264,16 +309,35 @@ class Parser {
     const quals = [];
     while (this.at('OF', 'IN')) { this.next(); quals.push(this.next().t); }
     const sym = this.lookup(tok.t, quals, tok);
-    const subs = [];
+    let subs = [], rm = null;
+    // NAME(subscripts), then NAME(...)(start:length), which picks bytes out.
+    const refmod = () => {
+      const start = this.expr(); this.need(':');
+      const len = this.at(')') ? null : this.expr();
+      this.need(')');
+      return { start, len };
+    };
     if (this.at('(')) {
       // A comma is only a space in COBOL, so NAME, (X) is a subscript here too.
       this.next();
-      while (!this.at(')')) subs.push(this.expr());
-      this.need(')');
+      const first = this.at(')') ? null : this.expr();
+      if (first && this.at(':')) { this.next(); rm = this.refmodFrom(first); }
+      else {
+        if (first) subs.push(first);
+        while (!this.at(')')) subs.push(this.expr());
+        this.need(')');
+        if (this.at('(')) { this.next(); rm = refmod(); }
+      }
     }
     const dims = this.dims(sym);
     if (subs.length !== dims.length) this.fail(dims.length ? `${tok.t} needs ${dims.length} subscript${dims.length === 1 ? '' : 's'}, not ${subs.length}.` : `${tok.t} is not a table, so it can't be followed by a parenthesis.`, tok);
-    return { k: 'ref', sym, subs, tok };
+    return { k: 'ref', sym, subs, tok, rm };
+  }
+  refmodFrom(start) {
+    // The colon is already eaten.
+    const len = this.at(')') ? null : this.expr();
+    this.need(')');
+    return { start, len };
   }
   dims(s) { const d = []; for (let a = s; a; a = a.parent) if (a.occurs) d.unshift(a.occurs); return d; }
 
@@ -303,7 +367,9 @@ class Parser {
     const t = this.p;
     if (t.kind === 'num') { this.next(); return { k: 'num', v: +t.t, int: !t.t.includes('.'), tok: t }; }
     if (this.eat('(')) { const e = this.expr(); this.need(')'); return { k: 'paren', a: e }; }
-    if (t.kind === 'word' && t.t in FIGURATIVE) { this.next(); return { k: 'num', v: 0, int: true }; }
+    if (t.kind === 'word' && t.t in FIGURATIVE) { this.next(); return { k: 'num', v: 0, int: true, fig: '0' }; }
+    if (t.kind === 'str') { this.next(); return { k: 'str', v: t.v, tok: t }; }
+    if (t.kind === 'word' && t.t in FIG_TEXT) { this.next(); return { k: 'str', v: FIG_TEXT[t.t], fig: FIG_TEXT[t.t], tok: t }; }
     if (this.eat('FUNCTION')) {
       const f = this.next();
       if (!(f.t in FUNCS)) this.fail(`FUNCTION ${f.t} isn't supported.`, f);
@@ -399,7 +465,7 @@ class Parser {
     if (!VERBS.has(t.t)) this.fail(`Expected a statement but found ${t.t || 'the end of the program'}.`);
     this.next();
     const s = { tok: t };
-    const stop = ['END-COMPUTE', 'END-ADD', 'END-SUBTRACT', 'END-MULTIPLY', 'END-DIVIDE', 'END-IF', 'END-PERFORM', 'END-EVALUATE', 'ELSE', 'WHEN', 'GIVING', 'TO', 'FROM', 'BY', 'UNTIL'];
+    const stop = ['END-COMPUTE', 'END-ADD', 'END-SUBTRACT', 'END-MULTIPLY', 'END-DIVIDE', 'END-IF', 'END-PERFORM', 'END-EVALUATE', 'ELSE', 'WHEN', 'GIVING', 'TO', 'FROM', 'BY', 'UNTIL', 'END-CALL'];
     switch (t.t) {
       case 'COMPUTE': {
         const to = this.targets(stop); this.need('=');
@@ -490,6 +556,43 @@ class Parser {
       }
       case 'INITIALIZE': return { ...s, k: 'init', to: this.targets(stop) };
       case 'CONTINUE': return { ...s, k: 'nop' };
+      case 'STOP': this.need('RUN', 'after STOP'); return { ...s, k: 'stop' };
+      case 'CALL': {
+        const name = this.next();
+        if (name.kind !== 'str') this.fail('CALL takes a literal name here, such as CALL "socket".', name);
+        const args = []; let by = 'REFERENCE', ret = null;
+        const ends = () => this.at('.', 'RETURNING', 'END-CALL', 'ELSE', 'WHEN', 'END-IF', 'END-EVALUATE', 'END-PERFORM', 'ON', 'NOT')
+          || (this.p.kind === 'word' && VERBS.has(this.p.t)) || this.p.kind === 'eof';
+        if (this.eat('USING')) while (!ends()) {
+          if (this.eat('BY')) { by = this.next().t; if (!['REFERENCE', 'VALUE', 'CONTENT'].includes(by)) this.fail(`BY ${by} isn't a way to pass an argument.`); continue; }
+          if (this.at('REFERENCE', 'VALUE', 'CONTENT')) { by = this.next().t; continue; }
+          args.push({ by, e: this.literalOrRef() });
+        }
+        if (this.eat('RETURNING')) { this.eat('INTO'); ret = this.ref(); }
+        if (this.at('ON', 'EXCEPTION', 'OVERFLOW', 'NOT')) this.fail('CALL ... ON EXCEPTION isn\'t supported.');
+        this.eat('END-CALL');
+        return { ...s, k: 'xcall', name: name.v, args, ret };
+      }
+      case 'DISPLAY': {
+        const items = []; let advance = true;
+        while (!this.at('.', ...stop) && !(this.p.kind === 'word' && VERBS.has(this.p.t)) && this.p.kind !== 'eof') {
+          if (this.at('UPON')) this.fail('DISPLAY ... UPON isn\'t supported.');
+          if (this.eat('WITH')) { this.need('NO'); this.need('ADVANCING'); advance = false; continue; }
+          if (this.at('NO') && this.peek().t === 'ADVANCING') { this.next(); this.next(); advance = false; continue; }
+          items.push(this.literalOrRef());
+        }
+        if (!items.length) this.fail('DISPLAY needs something to show.', t);
+        this.eat('END-DISPLAY');
+        return { ...s, k: 'display', items, advance };
+      }
+      case 'INSPECT': {
+        const to = this.ref();
+        if (!this.eat('CONVERTING')) this.fail('Only INSPECT ... CONVERTING is supported.');
+        const from = this.literalOrRef(); this.need('TO'); const into = this.literalOrRef();
+        if (from.k !== 'str' || into.k !== 'str' || from.fig || into.fig) this.fail('INSPECT CONVERTING takes two literals here.', t);
+        if (from.v.length !== into.v.length) this.fail('INSPECT CONVERTING needs two literals of the same length.', t);
+        return { ...s, k: 'inspect', target: to, from: from.v, into: into.v };
+      }
       case 'GOBACK': return { ...s, k: 'goback' };
       case 'EXIT':
         if (this.eat('PERFORM')) return { ...s, k: this.eat('CYCLE') ? 'cycle' : 'break' };
@@ -498,7 +601,7 @@ class Parser {
     }
   }
   literalOrRef() {
-    if (this.at('-', '+') || this.p.kind === 'num' || this.p.t in FIGURATIVE) return this.literal();
+    if (this.at('-', '+') || this.p.kind === 'num' || this.p.kind === 'str' || (this.p.kind === 'word' && (this.p.t in FIGURATIVE || this.p.t in FIG_TEXT))) return this.literal();
     return this.ref();
   }
   performStmt(s) {
@@ -526,13 +629,13 @@ class Parser {
 
 const leaves = s => s.kids.length ? s.kids.flatMap(leaves) : [s];
 
-function analyse(ps, head) {
+function analyse(ps, head, everything = false) {
   const reach = new Set(), order = [];
   const recur = [];
   const mark = r => { for (const l of leaves(r.sym)) l.written = true; };
   const seeE = e => {
     if (!e) return;
-    if (e.k === 'ref') { for (const l of leaves(e.sym)) l.read = true; e.subs.forEach(seeE); }
+    if (e.k === 'ref') { for (const l of leaves(e.sym)) l.read = true; e.subs.forEach(seeE); if (e.rm) { seeE(e.rm.start); seeE(e.rm.len); } }
     if (e.ref) seeE(e.ref);
     if (e.a) seeE(e.a); if (e.b) seeE(e.b);
     e.args?.forEach(seeE);
@@ -544,6 +647,9 @@ function analyse(ps, head) {
     s.then?.forEach(seeS); s.other?.forEach(seeS); s.body?.forEach(seeS);
     s.arms?.forEach(a => { seeE(a.c); a.body.forEach(seeS); });
     if (s.k === 'call') visit(s.name, s.tok);
+    if (s.k === 'xcall') { s.args.forEach(a => { seeE(a.e); if (a.e.k === 'ref' && a.by === 'REFERENCE') mark(a.e); }); if (s.ret) { mark(s.ret); s.ret.subs.forEach(seeE); } }
+    if (s.k === 'display') s.items.forEach(seeE);
+    if (s.k === 'inspect') { mark(s.target); seeE(s.target); }
   };
   const visit = (name, tok) => {
     const p = ps.paras.get(name);
@@ -554,7 +660,10 @@ function analyse(ps, head) {
     p.body.forEach(seeS);
     recur.pop(); order.push(p);
   };
-  visit(head.first, ps.paras.get(head.first).tok);
+  // A GPU starts at the first paragraph and keeps only what it performs. A CPU
+  // falls from one paragraph into the next, as COBOL does, so it keeps them all.
+  if (everything) for (const p of ps.paras.values()) visit(p.name, p.tok);
+  else visit(head.first, ps.paras.get(head.first).tok);
   return order;                      // callees before callers
 }
 
@@ -581,6 +690,15 @@ class Backend {
     return s.id = this.mangle(dup ? path.join('_') : s.name);
   }
   mangle(n) { n = n.replace(/-+/g, '_'); return /^\d/.test(n) ? 'N' + n : n; }
+  // What only the C target has: text, shared storage, references to bytes.
+  gpuOnly() {
+    for (const it of this.ps.all) {
+      if (it.type === 'alnum') throw new CobolError(`PIC ${it.pic} isn't supported. A GPU has integers (PIC S9(n)) and floats (COMP-1, COMP-2). Text needs the C target (-t c).`, it.picTok);
+      if (it.redefines) throw new CobolError(`${it.name} REDEFINES another item, and that needs the C target (-t c).`, it.tok);
+      if (it.value?.k === 'str') throw new CobolError(`${it.name} has a text VALUE, and text needs the C target (-t c).`, it.tok);
+    }
+  }
+  noRefmod(r) { if (r.rm) throw new CobolError(`${r.sym.name}(start:length) picks out bytes, and that needs the C target (-t c).`, r.tok); }
 
   num(v, float) {
     if (!float) return String(Math.trunc(v));
@@ -601,6 +719,7 @@ class Backend {
         return `(${this.ex(e.a, w)} ${e.op} ${this.ex(e.b, w)})`;
       }
       case 'fn': return this.call(e, want);
+      case 'str': throw new CobolError(`${e.fig ? 'A figurative constant such as SPACE' : 'Text'} can't be used as a number.`, e.tok);
     }
   }
   pow(e) {
@@ -667,6 +786,7 @@ class Backend {
       case 'goback':
         if (this.para !== this.head.first) throw new CobolError('GOBACK is only supported in the first paragraph.', s.tok);
         this.line('return;'); break;
+      default: throw new CobolError(`${s.tok.t}${s.tok.t === 'STOP' ? ' RUN' : ''} needs the C target (-t c). A GPU can't do that.`, s.tok);
     }
   }
   scalar(r) { if (r.sym.kids.length) throw new CobolError(`${r.sym.name} is a group, not a number.`, r.tok); }
@@ -731,6 +851,7 @@ class Glsl extends Backend {
   }
   load(r) {
     const s = r.sym;
+    this.noRefmod(r);
     if (s.kids.length) throw new CobolError(`${s.name} is a group, not a number.`, r.tok);
     if (s.tex) {
       const d = this.ps.dims(s), ix = r.subs.map(x => this.ex(x, false)).map((x, i) => isFloat(r.subs[i]) ? `int(${x})` : x);
@@ -750,6 +871,7 @@ class Glsl extends Backend {
     if (s.tex) throw new CobolError(`${s.name} is a texture. It can be read, not written.`, r.tok);
   }
   emit(sourceName) {
+    this.gpuOnly();
     const uniforms = [], samplers = [], decl = [], outs = [];
     const top = r => { while (r.parent) r = r.parent; return r; };
     for (const root of this.ps.roots) {
@@ -816,6 +938,7 @@ class Js extends Backend {
   }
   load(r) {
     const s = r.sym;
+    this.noRefmod(r);
     if (s.kids.length) throw new CobolError(`${s.name} is a group, not a number.`, r.tok);
     const base = s.section === 'LINKAGE' ? 'L.' + this.id(s) : this.id(s);
     if (!r.subs.length) return base;
@@ -826,6 +949,7 @@ class Js extends Backend {
   }
   checkWrite() {}
   emit() {
+    this.gpuOnly();
     const keep = [], fresh = [], link = [];
     for (const root of this.ps.roots) for (const l of leaves(root)) {
       if (!l.type) continue;
@@ -844,6 +968,389 @@ class Js extends Backend {
   }
 }
 
+/* --------------------------------------------------------------- the C target */
+
+// On a CPU storage is bytes, as it is for GnuCOBOL. Every 01 is a run of bytes in
+// one block, a group is the bytes of its items, REDEFINES shares them, and BY
+// REFERENCE passes the address of the first one. That is what lets a program
+// hand an epoll_event table to the C library and read it back.
+//
+// The program falls from one paragraph into the next, as COBOL does. A program
+// with PROCEDURE DIVISION USING is a subprogram, with GnuCOBOL's calling
+// convention (PROGRAM-ID LANGUAGE-TEST is the C function LANGUAGE__TEST), and
+// any other is a main program.
+
+const C_PRELUDE = `#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#ifdef __APPLE__
+#define COB_SYM(n) __asm__("_" n)
+#else
+#define COB_SYM(n) __asm__(n)
+#endif
+typedef int8_t cob_i1 __attribute__((aligned(1), may_alias));
+typedef uint8_t cob_u1 __attribute__((aligned(1), may_alias));
+typedef int16_t cob_i2 __attribute__((aligned(1), may_alias));
+typedef uint16_t cob_u2 __attribute__((aligned(1), may_alias));
+typedef int32_t cob_i4 __attribute__((aligned(1), may_alias));
+typedef uint32_t cob_u4 __attribute__((aligned(1), may_alias));
+typedef int64_t cob_i8 __attribute__((aligned(1), may_alias));
+typedef uint64_t cob_u8 __attribute__((aligned(1), may_alias));
+typedef float cob_f4 __attribute__((aligned(1), may_alias));
+typedef double cob_f8 __attribute__((aligned(1), may_alias));
+/* Text compares as GnuCOBOL's does: the shorter side is padded with spaces. */
+static inline int cob_cmp(const unsigned char *a, long long an, const unsigned char *b, long long bn) {
+  long long n = an < bn ? an : bn, i;
+  if (n > 0) { int r = memcmp(a, b, (size_t)n); if (r) return r; }
+  for (i = n < 0 ? 0 : n; i < an; i++) if (a[i] != ' ') return a[i] < ' ' ? -1 : 1;
+  for (i = n < 0 ? 0 : n; i < bn; i++) if (b[i] != ' ') return ' ' < b[i] ? -1 : 1;
+  return 0;
+}
+static inline int cob_cmpfill(const unsigned char *a, long long an, unsigned char c) {
+  for (long long i = 0; i < an; i++) if (a[i] != c) return a[i] < c ? -1 : 1;
+  return 0;
+}
+static inline void cob_mv(unsigned char *d, long long dn, const unsigned char *s, long long sn) {
+  if (dn <= 0) return;
+  if (sn >= dn) memmove(d, s, (size_t)dn);
+  else { if (sn > 0) memmove(d, s, (size_t)sn); memset(d + (sn > 0 ? sn : 0), ' ', (size_t)(dn - (sn > 0 ? sn : 0))); }
+}
+static inline void cob_fill(unsigned char *d, long long dn, unsigned char c) { if (dn > 0) memset(d, c, (size_t)dn); }
+static inline long long cob_minll(long long a, long long b) { return a < b ? a : b; }
+static inline long long cob_maxll(long long a, long long b) { return a > b ? a : b; }
+static inline double cob_mod(double a, double b) { return a - b * floor(a / b); }
+static void cob_stop(void) { fflush(stdout); exit(0); }
+typedef void (*cob_fn)(void);`;
+
+const cstr = v => '"' + [...v].map(ch => {
+  const c = ch.charCodeAt(0);
+  return c >= 32 && c < 127 && !'"\\?'.includes(ch) ? ch : '\\' + c.toString(8).padStart(3, '0');
+}).join('') + '"';
+
+class C extends Backend {
+  intDecl = 'long long'; boolDecl = 'int';
+  toFloat(s) { return `((double)${s})`; }
+  toInt(s) { return `((long long)(${s}))`; }
+  round(s) { return `((long long)floor(${s} + 0.5))`; }
+  powFn(a, b) { return `pow(${a}, ${b})`; }
+  num(v, float) {
+    if (float) return super.num(v, true);
+    const t = Math.trunc(v);
+    return Math.abs(t) > 2147483647 ? `${t}LL` : String(t);
+  }
+  call(e, want) {
+    const a = e.args.map(x => this.ex(x, true));
+    switch (e.f) {
+      case 'PI': return '3.14159265358979323846'; case 'E': return '2.71828182845904523536';
+      case 'INTEGER': return `floor(${a[0]})`; case 'INTEGER-PART': return `trunc(${a[0]})`;
+      case 'FRACTION-PART': return `(${a[0]} - trunc(${a[0]}))`;
+      case 'MOD': return `cob_mod(${a[0]}, ${a[1]})`; case 'REM': return `fmod(${a[0]}, ${a[1]})`;
+      case 'MIN': case 'MAX': {
+        const f = isFloat(e) || want, g = f ? 'f' + e.f.toLowerCase() : 'cob_' + e.f.toLowerCase() + 'll';
+        return e.args.map(x => this.ex(x, f)).reduce((x, y) => `${g}(${x}, ${y})`);
+      }
+      case 'ABS': return isFloat(e) || want ? `fabs(${this.ex(e.args[0], true)})` : `llabs(${this.ex(e.args[0], false)})`;
+      case 'SIGN': { const f = isFloat(e) || want, x = this.ex(e.args[0], f); return `(${x} > 0) - (${x} < 0)`; }
+      default: return `${e.f.toLowerCase()}(${a.join(', ')})`;
+    }
+  }
+
+  /* ---- storage */
+  ctype(s) {
+    if (s.type === 'float') return `cob_f${s.bytes}`;
+    return `cob_${s.signed ? 'i' : 'u'}${s.bytes}`;
+  }
+  leafBytes(it) {
+    if (it.type === 'alnum' || it.type === 'float') return it.bytes;
+    if (it.type === 'int') {
+      if (it.bytes) return it.bytes;
+      if (it.usage === 'COMP-5') { const d = it.digits; it.bytes = d <= 2 ? 1 : d <= 4 ? 2 : d <= 9 ? 4 : d <= 18 ? 8 : 0; if (it.bytes) return it.bytes; }
+      throw new CobolError(it.usage === 'COMP'
+        ? `${it.name} is COMP, which GnuCOBOL keeps big-endian and cut to its digits. The C target has COMP-5 and BINARY-LONG.`
+        : `${it.name} is a number in DISPLAY form, which the C target doesn't have yet. Use COMP-5 or BINARY-LONG.`, it.tok);
+    }
+    throw new CobolError(`${it.name} has no PIC and no USAGE, so it has no size.`, it.tok);
+  }
+  lay(it, at) {
+    it.at = at;
+    if (it.kids.length) {
+      if (it.type || it.pic) throw new CobolError(`${it.name} has items under it, so it can't have a PIC or USAGE.`, it.tok);
+      let pos = at, end = at;
+      for (const k of it.kids) {
+        if (k.redefines) this.lay(k, k.redefines.at);
+        else { this.lay(k, pos); pos += k.span; }
+        end = Math.max(end, k.at + k.span);
+      }
+      it.size = end - at;
+    } else it.size = this.leafBytes(it);
+    it.span = it.size * (it.occurs || 1);
+  }
+  layout() {
+    const blocks = { 'WORKING-STORAGE': 0, 'LOCAL-STORAGE': 0 };
+    this.lk = [];
+    for (const r of this.ps.roots) {
+      this.lay(r, 0);
+      if (r.section === 'LINKAGE') { r.base = `cob_lk${this.lk.length}`; this.lk.push(r); continue; }
+      const block = r.section === 'WORKING-STORAGE' ? 'cob_ws' : 'cob_ls';
+      if (r.redefines) { r.base = r.redefines.base; r.off = r.redefines.off; blocks[r.section] = Math.max(blocks[r.section], r.off + r.span); continue; }
+      r.off = Math.ceil(blocks[r.section] / 16) * 16;
+      r.base = block;
+      blocks[r.section] = r.off + r.span;
+    }
+    this.sizes = blocks;
+  }
+  root(s) { while (s.parent) s = s.parent; return s; }
+  // The address of the first byte a reference names, and how many bytes.
+  addr(r) {
+    const root = this.root(r.sym), occ = [];
+    for (let a = r.sym; a; a = a.parent) if (a.occurs) occ.unshift(a);
+    let c = (root.off ?? 0) + r.sym.at; const terms = [];
+    const idx = x => isFloat(x) ? `(long long)(${this.ex(x, true)})` : this.ex(x, false);
+    r.subs.forEach((x, i) => { if (x.k === 'num' && x.int) c += (x.v - 1) * occ[i].size; else terms.push(`(${idx(x)} - 1) * ${occ[i].size}`); });
+    if (r.rm) { const st = r.rm.start; if (st.k === 'num' && st.int) c += st.v - 1; else terms.push(`(${idx(st)} - 1)`); }
+    return `(${root.base}${c ? ' + ' + c : ''}${terms.map(t => ' + ' + t).join('')})`;
+  }
+  // [C expression, the length if it is known now]
+  size(r) {
+    const n = r.sym.size;
+    if (!r.rm) return [String(n), n];
+    const { start, len } = r.rm;
+    if (len) return len.k === 'num' && len.int ? [String(len.v), len.v] : [`(${this.ex(len, false)})`, null];
+    if (start.k === 'num' && start.int) return [String(n - start.v + 1), n - start.v + 1];
+    return [`(${n} - (${this.ex(start, false)} - 1))`, null];
+  }
+  isText(e) { return e.k === 'str' || (e.k === 'ref' && (!!e.rm || e.sym.kids.length > 0 || e.sym.type === 'alnum')); }
+  // A text operand: pointer, length, its length now if known, and its one byte if it is one.
+  text(e, why) {
+    if (e.k === 'str') {
+      if (e.fig) return { fig: e.fig.charCodeAt(0) };
+      const ch = e.v.length === 1 ? e.v.charCodeAt(0) : null;
+      return { p: `(const unsigned char *)${cstr(e.v)}`, n: String(e.v.length), cn: e.v.length, byte: ch };
+    }
+    if (e.k === 'num' && e.fig === '0') return { fig: 48 };
+    if (e.k === 'num' && e.int && e.v >= 0) return this.text({ k: 'str', v: String(e.v) });
+    if (e.k !== 'ref' || !this.isText(e)) throw new CobolError(`${why}: a number and text can't be mixed here yet. Use text on both sides.`, e.tok ?? this.tok);
+    const p = this.addr(e), [n, cn] = this.size(e);
+    return { p, n, cn, byte: cn === 1 ? `${p}[0]` : null };
+  }
+  load(r) {
+    const s = r.sym;
+    if (r.rm || s.kids.length || s.type === 'alnum') throw new CobolError(`${r.rm ? `${s.name}(start:length)` : s.name} is text, not a number.`, r.tok);
+    return `(*(${this.ctype(s)} *)${this.addr(r)})`;
+  }
+  ex(e, want) {
+    if (e.k === 'ref') {
+      const f = isFloat(e), v = `((${f ? 'double' : 'long long'})${this.load(e)})`;
+      return want && !f ? `((double)${v})` : v;
+    }
+    return super.ex(e, want);
+  }
+  checkWrite() {}
+  cond(c) {
+    if (c.k !== 'rel' || !(this.isText(c.a) || this.isText(c.b))) return super.cond(c);
+    this.tok = c.a.tok ?? c.b.tok;
+    let a = this.text(c.a, 'In this comparison'), b = this.text(c.b, 'In this comparison'), op = c.op;
+    if (a.fig !== undefined && b.fig !== undefined) return `(${a.fig} ${op} ${b.fig})`;
+    if (a.fig !== undefined) { [a, b] = [b, a]; op = { '<': '>', '>': '<', '<=': '>=', '>=': '<=' }[op] ?? op; }
+    if (b.fig !== undefined) return a.cn === 1 ? `(${a.byte} ${op} ${b.fig})` : `(cob_cmpfill(${a.p}, ${a.n}, ${b.fig}) ${op} 0)`;
+    if (a.cn === 1 && b.cn === 1) return `(${a.byte} ${op} ${b.byte})`;
+    if (a.cn !== null && a.cn === b.cn) return `(memcmp(${a.p}, ${b.p}, ${a.cn}) ${op} 0)`;
+    return `(cob_cmp(${a.p}, ${a.n}, ${b.p}, ${b.n}) ${op} 0)`;
+  }
+
+  /* ---- statements */
+  move(e, t, tok) {
+    this.tok = tok;
+    if (!this.isText(t)) {
+      if (this.isText(e)) throw new CobolError(`MOVE of text to the number ${t.sym.name} isn't supported by the C target yet.`, tok);
+      this.scalar(t); this.assign(t, e); return;
+    }
+    const d = this.text(t, 'MOVE');
+    if (e.k === 'num' && !e.fig) throw new CobolError(`MOVE of a number to the text ${t.sym.name} isn't supported by the C target yet.`, tok);
+    const s = this.text(e, 'MOVE');
+    if (s.fig !== undefined) return this.line(d.cn === 1 ? `${d.p}[0] = ${s.fig};` : `cob_fill(${d.p}, ${d.n}, ${s.fig});`);
+    if (d.cn === 1 && s.cn >= 1) return this.line(`${d.p}[0] = ${s.byte ?? `${s.p}[0]`};`);
+    if (d.cn !== null && s.cn !== null && s.cn >= d.cn) return this.line(`memmove(${d.p}, ${s.p}, ${d.cn});`);
+    this.line(`cob_mv(${d.p}, ${d.n}, ${s.p}, ${s.n});`);
+  }
+  st(s) {
+    switch (s.k) {
+      case 'move': for (const t of s.to) this.move(s.e, t, s.tok); return;
+      case 'set':
+        for (const t of s.to) {
+          if (this.isText(t)) { if (s.e.k !== 'str') throw new CobolError(`${t.sym.name} is text, and this puts a number there.`, s.tok); this.move(s.e, t, s.tok); }
+          else { this.scalar(t); this.assign(t, s.e, t.rounded); }
+        }
+        return;
+      case 'corr':
+        if (s.op !== 'MOVE') break;
+        for (const t of s.to) {
+          let n = 0;
+          for (const x of s.a.sym.kids) for (const y of t.sym.kids) if (x.name === y.name && x.name !== 'FILLER') {
+            this.move({ k: 'ref', sym: x, subs: s.a.subs, tok: s.tok }, { k: 'ref', sym: y, subs: t.subs, tok: s.tok }, s.tok); n++;
+          }
+          if (!n) throw new CobolError(`${s.a.sym.name} and ${t.sym.name} have no names in common.`, s.tok);
+        }
+        return;
+      case 'init': for (const t of s.to) this.fill(t.sym, this.addr(t), 'initialize'); return;
+      case 'stop': this.line('cob_stop();'); return;
+      case 'goback': this.line(this.sub ? 'longjmp(cob_back, 1);' : 'cob_stop();'); return;
+      case 'display': {
+        for (const x of s.items) {
+          this.tok = s.tok;
+          if (!this.isText(x) && !(x.k === 'num' && x.fig)) throw new CobolError('DISPLAY of a number isn\'t supported by the C target yet. DISPLAY text.', s.tok);
+          const t = this.text(x, 'DISPLAY');
+          this.line(t.fig !== undefined ? `putchar(${t.fig});` : `fwrite(${t.p}, 1, (size_t)${t.n}, stdout);`);
+        }
+        if (s.advance) this.line("putchar('\\n');");
+        this.line('fflush(stdout);');
+        return;
+      }
+      case 'inspect': {
+        const map = [...Array(256).keys()], seen = new Set();
+        [...s.from].forEach((ch, i) => { const c = ch.charCodeAt(0); if (!seen.has(c)) { seen.add(c); map[c] = s.into.charCodeAt(i); } });
+        const id = `cob_cvt${this.statics.length}`;
+        this.statics.push(`static const unsigned char ${id}[256] = { ${map.join(', ')} };`);
+        this.tok = s.tok;
+        const t = this.text(s.target, 'INSPECT');
+        this.line(`{ unsigned char *q = ${t.p}; for (long long k = 0, n = ${t.n}; k < n; k++) q[k] = ${id}[q[k]]; }`);
+        return;
+      }
+      case 'xcall': return this.xcall(s);
+    }
+    super.st(s);
+  }
+  xcall(s) {
+    const sym = 'cob_x_' + [...s.name].map(ch => /[A-Za-z0-9]/.test(ch) ? ch : '_' + ch.charCodeAt(0).toString(16)).join('');
+    if (!this.externs.has(sym)) this.externs.set(sym, `extern void ${sym}(void) COB_SYM(${cstr(s.name)});`);
+    const types = [], vals = [];
+    for (const a of s.args) {
+      const e = a.e;
+      if (a.by === 'VALUE') {
+        if (this.isText(e) || isFloat(e)) throw new CobolError('BY VALUE takes a whole number here.', s.tok);
+        types.push('long long'); vals.push(this.ex(e, false));
+      } else if (e.k === 'ref' && a.by === 'REFERENCE') { types.push('void *'); vals.push(this.addr(e)); }
+      else {
+        // A literal, or BY CONTENT: a copy the callee can't change ours through.
+        this.tok = s.tok;
+        if (e.k === 'str' && !e.fig) {
+          const id = `cob_lit${this.statics.length}`;
+          this.statics.push(`static unsigned char ${id}[${e.v.length + 1}];`);
+          this.line(`memcpy(${id}, ${cstr(e.v)}, ${e.v.length + 1});`); types.push('void *'); vals.push(id);
+        } else if (e.k === 'ref') {
+          const [n, cn] = this.size(e);
+          if (cn === null) throw new CobolError('BY CONTENT needs a length known when the program is compiled.', s.tok);
+          const id = `cob_tmp${this.statics.length}`;
+          this.statics.push(`static unsigned char ${id}[${cn + 1}];`);
+          this.line(`memcpy(${id}, ${this.addr(e)}, ${n});`); types.push('void *'); vals.push(id);
+        } else throw new CobolError(`BY ${a.by} takes a data item or text here.`, s.tok);
+      }
+    }
+    let rt = 'int', lhs = '';
+    if (s.ret) {
+      if (this.isText(s.ret) || s.ret.sym.type === 'float') throw new CobolError('RETURNING takes a whole-number item here.', s.tok);
+      rt = s.ret.sym.size > 4 ? 'long long' : 'int'; lhs = `${this.load(s.ret)} = `;
+    }
+    // Through a variable, so that the compiler takes the cast as meant.
+    this.line(`{ cob_fn f = ${sym}; ${lhs}((${rt} (*)(${types.join(', ') || 'void'}))f)(${vals.join(', ')}); }`);
+  }
+
+  // Set up storage: VALUE clauses (mode 'value') or INITIALIZE (mode 'initialize').
+  fill(it, base, mode) {
+    const lit = v => v.fig ? { k: 'str', v: v.fig, fig: v.fig } : v;
+    const leaf = (x, at) => {
+      const ref = `${at}`;
+      if (mode === 'value' && x.value) {
+        const v = x.value;
+        if (x.type === 'alnum' || x.kids.length) {
+          if (v.k === 'num' && !v.fig) throw new CobolError(`${x.name} is text, and its VALUE is a number.`, x.tok);
+          const fig = v.k === 'num' ? 48 : v.fig ? v.fig.charCodeAt(0) : null;
+          if (fig !== null) this.line(`cob_fill(${ref}, ${x.size}, ${fig});`);
+          else this.line(`cob_mv(${ref}, ${x.size}, (const unsigned char *)${cstr(v.v)}, ${v.v.length});`);
+        } else {
+          if (v.k === 'str') throw new CobolError(`${x.name} is a number, and its VALUE is text.`, x.tok);
+          if (v.v) this.line(`*(${this.ctype(x)} *)(${ref}) = ${this.num(v.v, x.type === 'float')};`);
+          else if (mode !== 'value') this.line(`memset(${ref}, 0, ${x.size});`);
+        }
+        return true;
+      }
+      if (x.kids.length) return false;
+      if (x.type === 'alnum') this.line(`memset(${ref}, ' ', ${x.size});`);
+      else if (mode !== 'value') this.line(`memset(${ref}, 0, ${x.size});`);
+      return true;
+    };
+    const walk = (x, at, top) => {
+      if (!top && x.redefines) return;
+      if (!top && mode === 'initialize' && x.name === 'FILLER') return;
+      const one = a => { if (!leaf(x, a)) for (const k of x.kids) walk(k, `${a} + ${k.at - x.at}`, false); };
+      if (x.occurs && !top) {
+        const i = `i${this.tmp = (this.tmp ?? 0) + 1}`, keep = this.out;
+        this.out = []; this.depth++;
+        one(`(${at}) + ${i} * ${x.size}`);
+        this.depth--; const inner = this.out; this.out = keep;
+        if (inner.length) { this.line(`for (long long ${i} = 0; ${i} < ${x.occurs}; ${i}++) {`); this.out.push(...inner); this.line('}'); }
+      } else one(at);
+    };
+    walk(it, base, true);
+  }
+
+  emit(sourceName) {
+    this.layout();
+    this.statics = []; this.externs = new Map();
+    const { ps, head } = this;
+    this.sub = head.using.length > 0;
+    if (!this.sub && this.lk.length) throw new CobolError(`${this.lk[0].name} is in the LINKAGE SECTION, but this program has no PROCEDURE DIVISION USING.`, this.lk[0].tok);
+    const using = head.using.map(n => {
+      const r = this.lk.find(x => x.name === n);
+      if (!r) throw new CobolError(`USING ${n}: there is no 01 called ${n} in the LINKAGE SECTION.`, ps.paras.get(head.first).tok);
+      return r;
+    });
+    const unused = this.lk.find(r => !using.includes(r));
+    if (unused) throw new CobolError(`${unused.name} is in the LINKAGE SECTION but not in PROCEDURE DIVISION USING.`, unused.tok);
+    const paras = [...ps.paras.values()];
+    this.out = [];
+    for (const p of paras) {
+      this.para = p.name;
+      this.line(`static void ${this.fnName(p.name)}(void) {`); this.body(p.body); this.line('}');
+    }
+    const bodies = this.out;
+    this.out = [];
+    const init = section => {
+      this.out = []; this.depth = 1;
+      if (section === 'LOCAL-STORAGE' && this.sizes[section]) this.line(`memset(cob_ls, 0, sizeof cob_ls);`);
+      for (const r of ps.roots) if (r.section === section && !r.redefines) this.fill(r, r.base + (r.off ? ` + ${r.off}` : ''), 'value');
+      this.depth = 0; return this.out;
+    };
+    const ws = init('WORKING-STORAGE'), ls = init('LOCAL-STORAGE');
+    const all = paras.map(p => `  ${this.fnName(p.name)}();`);
+    const entry = this.sub
+      ? [`int ${head.name.replace(/-/g, '__').replace(/^(\d)/, '_$1')}(${using.map((r, i) => `unsigned char *a${i}`).join(', ') || 'void'}) {`,
+        '  static int ready;', '  if (!ready) { cob_init_ws(); ready = 1; }',
+        ...using.map((r, i) => `  ${r.base} = a${i};`), '  cob_init_ls();',
+        '  if (!setjmp(cob_back)) {', ...all.map(l => '  ' + l), '  }', '  return 0;', '}']
+      : ['int main(void) {', '  cob_init_ws();', '  cob_init_ls();', ...all, '  cob_stop();', '  return 0;', '}'];
+    const code = [
+      `/* ${sourceName ?? head.name}: compiled from COBOL by cobgl. Do not edit; edit the COBOL. */`,
+      C_PRELUDE,
+      ...[...(this.powers ?? [])].sort((a, b) => a - b).map(n => wholePower(n, 'static double ', 'double ')),
+      ...this.externs.values(),
+      `static unsigned char cob_ws[${this.sizes['WORKING-STORAGE'] || 1}] __attribute__((aligned(16), unused));`,
+      `static unsigned char cob_ls[${this.sizes['LOCAL-STORAGE'] || 1}] __attribute__((aligned(16), unused));`,
+      ...this.lk.map(r => `static unsigned char *${r.base};`),
+      'static jmp_buf cob_back __attribute__((unused));',
+      ...this.statics,
+      ...paras.map(p => `static void ${this.fnName(p.name)}(void);`),
+      'static void cob_init_ws(void) {', ...ws, '}',
+      'static void cob_init_ls(void) {', ...ls, '}',
+      ...bodies, ...entry, ''].join('\n');
+    return { code };
+  }
+}
+
 /* ------------------------------------------------------------- front door */
 
 export function compile(source, { books = {}, target = 'glsl', file = 'PROGRAM' } = {}) {
@@ -852,8 +1359,9 @@ export function compile(source, { books = {}, target = 'glsl', file = 'PROGRAM' 
   const toks = expand(source, file, books, used);
   const ps = new Parser(toks, source.split('\n').length, file);
   const head = ps.program();
-  const order = analyse(ps, head);
-  const be = new (target === 'js' ? Js : Glsl)(ps, head, order);
+  if (!['glsl', 'js', 'c'].includes(target)) throw new CobolError(`There is no target called ${target}. Use glsl, js or c.`, { line: 0, file });
+  const order = analyse(ps, head, target === 'c');
+  const be = new ({ js: Js, glsl: Glsl, c: C }[target])(ps, head, order);
   const r = be.emit(file);
   return { ...r, program: head.name, copied: [...used.keys()], lines: source.trimEnd().split('\n').length, paragraphs: order.length, ms: performance.now() - t0 };
 }

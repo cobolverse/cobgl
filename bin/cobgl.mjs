@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// cobgl [-I copybooks] [-t glsl|js] [-o file] [--check] program.cob ...
+// cobgl [-I copybooks] [-t glsl|js|c] [-o file] [--check] program.cob ...
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -8,7 +8,7 @@ import { compile, CobolError } from '../src/cobgl.js';
 const USAGE = `Usage: cobgl [options] program.cob ...
 
   -I, --copy dir      where to look for copybooks (.cpy, .cbl, .cob); repeatable
-  -t, --target name   glsl (the default) or js
+  -t, --target name   glsl (the default), js or c
   -o, --output file   write here instead of to the terminal; one program only
       --check         compile and report, but write nothing
   -h, --help          this
@@ -24,7 +24,7 @@ try {
 const { values: opt, positionals: files } = args;
 if (opt.help) { process.stdout.write(USAGE); process.exit(0); }
 if (!files.length) quit(USAGE);
-if (!['glsl', 'js'].includes(opt.target)) quit(`cobgl: there is no target called ${opt.target}. Use glsl or js.\n`);
+if (!['glsl', 'js', 'c'].includes(opt.target)) quit(`cobgl: there is no target called ${opt.target}. Use glsl, js or c.\n`);
 if (opt.output && files.length > 1) quit('cobgl: -o takes one program at a time.\n');
 
 const read = f => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { quit(`cobgl: can't read ${f} (${e.code}).\n`); } };

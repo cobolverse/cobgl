@@ -103,7 +103,10 @@ refused('writing to WORKING-STORAGE', { ws: '01 W COMP-1.', body: '    MOVE 1 TO
 refused('writing to a texture', { link: TABLE, body: '    MOVE 1 TO R RED(1, 1)' }, /texture/);
 refused('text', { local: '01 S PIC X(4).' }, /PIC X\(4\) isn't supported/);
 refused('reserved words as names', { local: '01 DAY COMP-1.' }, /reserved word/);
-refused('a verb it does not know', { body: '    DISPLAY A' }, /found DISPLAY/);
+refused('a verb it does not know', { body: '    ACCEPT A' }, /found ACCEPT/);
+refused('DISPLAY, which needs the C target', { body: '    MOVE 1 TO R\n    DISPLAY "hi"' }, /DISPLAY needs the C target/, 20);
+refused('CALL, which needs the C target', { body: '    MOVE 1 TO R\n    CALL "abs" USING BY VALUE I' }, /CALL needs the C target/, 20);
+refused('text, wherever it is', { local: '01 S PIC X(4).' }, /Text needs the C target/);
 refused('a wrong number of subscripts', { link: TABLE, body: '    MOVE RED(1) TO R' }, /needs 2 subscripts/);
 
 test('text past column 72 does not exist', () => {
