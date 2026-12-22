@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cobgl: a COBOL compiler for your GPU</title>
+<meta name="description" content="Fixed-format COBOL in, GLSL ES 3.00 out. Edit a COBOL program and watch your GPU run it, once per pixel.">
+<meta property="og:title" content="cobgl: a COBOL compiler for your GPU">
+<meta property="og:description" content="Edit a COBOL program and watch your GPU run it, once per pixel.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'><rect width='1' height='1' fill='%23ff4d5e'/><rect x='1' width='1' height='1' fill='%23ffd166'/><rect y='1' width='1' height='1' fill='%233f7cff'/><rect x='1' y='1' width='1' height='1' fill='%2333d17a'/></svg>">
+<link rel="stylesheet" href="kit.css">
+<link rel="stylesheet" href="theme.css">
+</head>
+<body>
+<a class="skip" href="#desk">Skip to the editor</a>
+<div class="stage">
+  <canvas id="screen" role="img" aria-label="The picture the COBOL program draws"></canvas>
+  <header class="top">
+    <a class="name" href="./">cobgl</a>
+    <a class="opt" href="#means">COBOL on a GPU</a>
+    <a class="opt" href="#use">Use it</a>
+    <a href="https://github.com/cobolverse/cobgl">GitHub</a>
+  </header>
+  <main class="on">
+    <div>
+      <h1>Your GPU is running COBOL</h1>
+      <p class="lead">The program here is called once for every pixel, every frame. cobgl compiled it to a shader as this page loaded. Change a number and see.</p>
+    </div>
+    <div class="desk" id="desk">
+      <div class="row" id="pick" role="group" aria-label="Program"></div>
+      <div class="pane">
+        <header><span id="file"></span> <span class="right"><button class="btn s" id="show" type="button" aria-pressed="false">Show the GLSL</button></span></header>
+        <div id="src"></div>
+        <pre id="made" tabindex="0" hidden aria-label="Generated GLSL"></pre>
+        <p id="said" role="status"></p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<section id="means">
+  <div class="wrap">
+    <h2>What COBOL means on a GPU</h2>
+    <p>A shader is a small program with inputs, an output and no memory of last time. The LINKAGE SECTION already says which is which.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>In the COBOL</th><th>On the GPU</th></tr></thead>
+      <tbody>
+        <tr><td><code>01 PIXEL</code> in LINKAGE</td><td>Where this pixel is</td></tr>
+        <tr><td>An 01 the program writes to</td><td>The colour that comes out</td></tr>
+        <tr><td>Any other 01 in LINKAGE</td><td>Uniforms, set by the page: here <code>CLOCK</code>, <code>SCREEN-W</code> and the pointer</td></tr>
+        <tr><td>An 01 with <code>OCCURS</code></td><td>A texture</td></tr>
+        <tr><td><code>LOCAL-STORAGE</code></td><td>The pixel's own variables, fresh every time</td></tr>
+        <tr><td><code>WORKING-STORAGE</code></td><td>Constants. It should outlive the call, and a pixel has no previous call, so writing to it is an error</td></tr>
+        <tr><td><code>PERFORM</code></td><td>A function call</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+<section style="padding-top:0">
+  <div class="wrap cols">
+    <div><h2>Checked against GnuCOBOL</h2>
+      <p>One test program uses everything cobgl understands. GnuCOBOL runs it too, and the answers have to match. Khronos's validator reads the GLSL.</p>
+      <p>There is no text, no fixed-point decimals, no files and no <code>GO TO</code>. Using them is an error with a line number. Try it in the editor.</p>
+      <p>For bigger pictures, the worlds on <a href="https://cobolverse.github.io/">cobolverse.github.io</a> are cobgl programs of up to several hundred lines.</p></div>
+    <div id="use"><h2>Use it</h2>
+      <p>It is one JavaScript module with no dependencies and no build step.</p>
+      <div class="pane"><pre>import { compile } from './cobgl/src/cobgl.js';
+
+const { code, uniforms } = compile(source);</pre></div>
+      <p>Or from a terminal:</p>
+      <div class="pane"><pre>npx github:cobolverse/cobgl world.cob &gt; world.frag</pre></div></div>
+  </div>
+</section>
+<footer class="end"><div class="wrap">
+  <p>Part of <a href="https://cobolverse.github.io/">cobolverse</a>. <span class="dim">Built from <a data-commit></a>.</span></p>
+</div></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
