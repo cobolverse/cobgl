@@ -1,0 +1,30 @@
+@font-face { font-family: Unbounded; src: url(fonts/unbounded-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Plex Condensed"; src: url(fonts/ibm-plex-sans-condensed-400.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Plex Condensed"; src: url(fonts/ibm-plex-sans-condensed-700.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+:root {
+  color-scheme: dark;
+  --bg: #000; --fg: #fff; --dim: #b4b4b4; --tint: #262626; --card: #111; --line: #3a3a3a; --accent: #fff; --on-accent: #000;
+  --code-bg: #0b0b0b; --code-fg: #ededed; --kw: #ffd166; --str: #9fe3b4; --num: #8fd0ff; --com: #9a9a9a; --mark: #7a1f1f;
+  --display: Unbounded, system-ui, sans-serif; --body: "Plex Condensed", system-ui, sans-serif;
+}
+body { font-size: 1.125rem; }
+h2 { font-size: clamp(1.35rem, 2.7vw, 2rem); line-height: 1.2; }
+.stage { position: relative; min-height: 100svh; display: flex; flex-direction: column; isolation: isolate; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.stage .top { width: 100%; padding-inline: clamp(1.25rem, 3vw, 2.5rem); background: linear-gradient(#000b, #0000); text-shadow: 0 0 6px #000; }
+.stage .on { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 36rem); gap: 2rem; padding: 1rem clamp(1.25rem, 3vw, 2.5rem) 2rem; align-items: end; }
+.stage h1 { font-size: clamp(1.9rem, 4.3vw, 3.7rem); background: #000; box-decoration-break: clone; -webkit-box-decoration-break: clone; display: inline; padding: .05em .25em; line-height: 1.32; }
+.stage .lead { background: #000; padding: .6rem .9rem; margin: 1.2rem 0 0; max-width: 34rem; }
+.desk { align-self: stretch; display: flex; flex-direction: column; min-height: 0; }
+.desk .pane { flex: 1; background: #000000d9; border-color: #666; }
+.desk #src, .desk #made { flex: 1 1 0; min-height: 22rem; }
+.desk .row { margin-bottom: .7rem; }
+.desk .btn.s { background: #000; } .desk .btn.s[aria-pressed="true"] { background: #fff; color: #000; }
+#said { margin: 0; padding: .55rem .9rem; border-top: 1px solid var(--line); font: .84rem var(--mono); max-width: none; min-height: 2.6em; }
+#said.bad { background: #7a1f1f; }
+td:first-child { width: 38%; }
+@media (max-width: 960px) {
+  .stage { min-height: 0; }
+  .stage canvas { height: 62svh; }
+  .stage .on { grid-template-columns: minmax(0, 1fr); padding-top: 34svh; }
+}

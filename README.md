@@ -7,6 +7,9 @@ dependencies and no build step.
 **See it work: [iladin.github.io](https://iladin.github.io/)**, where every pixel is computed by COBOL that
 cobgl compiles as the page loads.
 
+**Try it yourself: [cobolverse.github.io/cobgl](https://cobolverse.github.io/cobgl/)**, where you edit a program and the picture
+behind it changes.
+
 ```cobol
        LINKAGE SECTION.
        01 FRAME.
