@@ -7,11 +7,10 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: sudo apt-get update && sudo apt-get install -y gnucobol3 glslang-tools
-      - run: npm test
+    uses: cobolverse/.github/.github/workflows/cobol-ci.yml@main
+    with:
+      name: test
+      gnucobol: true
+      apt: glslang-tools
+      node: "22"
+      run: npm test
