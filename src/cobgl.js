@@ -855,5 +855,8 @@ export function compile(source, { books = {}, target = 'glsl', file = 'PROGRAM' 
   const order = analyse(ps, head);
   const be = new (target === 'js' ? Js : Glsl)(ps, head, order);
   const r = be.emit(file);
-  return { ...r, program: head.name, copied: [...used.keys()], lines: source.trimEnd().split('\n').length, paragraphs: order.length, ms: performance.now() - t0 };
+  // The LINKAGE SECTION as the caller has to fill it: a table's last dimension is the texture's width.
+  const linkage = ps.roots.filter(s => s.section === 'LINKAGE').map(s => ({ name: s.name,
+    fields: leaves(s).map(l => ({ name: l.name, id: be.id(l), type: l.type, dims: ps.dims(l) })) }));
+  return { ...r, linkage, program: head.name, copied: [...used.keys()], lines: source.trimEnd().split('\n').length, paragraphs: order.length, ms: performance.now() - t0 };
 }

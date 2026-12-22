@@ -111,6 +111,16 @@ test('text past column 72 does not exist', () => {
   compile(pixel({}).replace('           MOVE 1 TO R', long + '\n           MOVE A TO R'));
 });
 
+test('linkage says how to fill the LINKAGE SECTION, on both back ends', () => {
+  const src = pixel({ link: TABLE, body: '    MOVE RED(2, 1) TO R' });
+  for (const target of ['glsl', 'js']) {
+    const { linkage } = compile(src, { target });
+    const red = linkage.flatMap(r => r.fields).find(f => f.name === 'RED');
+    assert.equal(red.dims.length, 2); assert.ok(red.id); assert.match(red.type, /^(int|float)$/);
+    assert.ok(linkage.some(r => r.name === 'PIXEL'));
+  }
+});
+
 test('the command line', () => {
   const cli = new URL('../bin/cobgl.mjs', import.meta.url).pathname, eg = f => new URL('../examples/' + f, import.meta.url).pathname;
   const run = (...a) => spawnSync(process.execPath, [cli, ...a], { encoding: 'utf8' });

@@ -37,7 +37,9 @@ const { code, uniforms, samplers } = compile(source, { books: { SPACE: copybookT
 | `target` | `'glsl'` (the default) or `'js'` |
 | `file` | the name to use in errors |
 
-You get back `code`, `program` (the PROGRAM-ID), `copied`, `lines`, `paragraphs` and `ms`. For GLSL there are
+You get back `code`, `program` (the PROGRAM-ID), `linkage`, `copied`, `lines`, `paragraphs` and `ms`. `linkage`
+is every 01 in the LINKAGE SECTION, `{ name, fields: [{ name, id, type, dims }] }`, which is what you need to size a
+texture or to pass one program's records to another. For GLSL there are
 also `uniforms` (`{ name, id, type }`) and `samplers` (`{ name, id, int }`): `name` is the COBOL name, `id` is
 the one to look up in the shader. A mistake in the COBOL throws a `CobolError` with a `line` and a `file`.
 
