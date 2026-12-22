@@ -1,8 +1,8 @@
 # cobgl
 
 A COBOL compiler whose object computer is your GPU. Fixed-format COBOL in, GLSL ES 3.00 out, with a
-JavaScript back end for anything that isn't a picture. It runs in the browser or in Node, and has no
-dependencies and no build step.
+JavaScript back end for anything that isn't a picture, and a C back end for programs that live on a CPU.
+It runs in the browser or in Node, and has no dependencies and no build step.
 
 **See it work: [iladin.github.io](https://iladin.github.io/)**, where every pixel is computed by COBOL that
 cobgl compiles as the page loads.
@@ -37,7 +37,7 @@ const { code, uniforms, samplers } = compile(source, { books: { SPACE: copybookT
 | Option | |
 |---|---|
 | `books` | copybooks, name to text, for `COPY` |
-| `target` | `'glsl'` (the default) or `'js'` |
+| `target` | `'glsl'` (the default), `'js'` or `'c'` |
 | `file` | the name to use in errors |
 
 You get back `code`, `program` (the PROGRAM-ID), `linkage`, `copied`, `lines`, `paragraphs` and `ms`. `linkage`
@@ -49,11 +49,14 @@ the one to look up in the shader. A mistake in the COBOL throws a `CobolError` w
 With `target: 'js'`, `new Function(code)()` gives you `{ L, RUN }`. Put values in `L`, the LINKAGE SECTION
 (hyphens become underscores), then call `RUN()`. `WORKING-STORAGE` can be written there, and it persists.
 
+With `target: 'c'` you get one C file for any C compiler. See [The C target](#the-c-target).
+
 From a terminal:
 
 ```sh
 npx github:cobolverse/cobgl -I copybooks world.cob > world.frag
 npx github:cobolverse/cobgl --check *.cob
+npx github:cobolverse/cobgl -t c server.cob > server.c && cc -O2 server.c -o server -lm
 ```
 
 [`examples/`](examples/) is a whole page in 30 lines. Serve this directory and open `/examples/`.
@@ -76,8 +79,30 @@ and 88, `COPY ... REPLACING`, `COMPUTE`, `MOVE`, `ADD`, `SUBTRACT`, `MULTIPLY`, 
 `IF` with abbreviated conditions, `EVALUATE`, `PERFORM` in all its forms except `THRU`, `SET`, `INITIALIZE`
 and most numeric intrinsic functions.
 
-It doesn't do text, fixed-point decimals, files, `REDEFINES`, `GO TO` or recursion. Anything outside the
+On a GPU it doesn't do text, fixed-point decimals, files, `REDEFINES`, `GO TO` or recursion. Anything outside the
 subset is an error with a line number, never silently wrong code.
+
+## The C target
+
+`-t c` turns the same COBOL into C, and on a CPU the GPU's limits go away. Storage is bytes, laid out as
+GnuCOBOL lays them out, so a group, a `REDEFINES` or a table can be handed to the C library by reference.
+On top of the GPU subset it reads:
+
+| COBOL | C |
+|---|---|
+| `PIC X(n)`, `VALUE "..."`, `X"0D0A"`, `SPACE`, `LOW-VALUE`, `HIGH-VALUE`, `QUOTE` | bytes, padded with spaces as COBOL pads them |
+| `BINARY-CHAR`, `-SHORT`, `-LONG`, `-DOUBLE`, `SIGNED` or `UNSIGNED`; `PIC S9(n) COMP-5` | native integers, 1 to 8 bytes |
+| `REDEFINES`, `FILLER`, groups, `OCCURS` | the same bytes, packed, with no padding |
+| `NAME(start:length)` | the bytes it names, also as a `CALL` argument |
+| `MOVE`, `=`, `<`, `EVALUATE` on text | COBOL's rules: the shorter side is padded with spaces |
+| `CALL "name" USING BY REFERENCE / VALUE / CONTENT ... RETURNING` | a direct call of the C function, as GnuCOBOL's `-fstatic-call` makes it |
+| `INSPECT ... CONVERTING`, `DISPLAY`, `STOP RUN` | what they say |
+| `PROCEDURE DIVISION USING` | a subprogram with GnuCOBOL's calling convention, so GnuCOBOL can `CALL` it |
+
+Paragraphs run one after another, as COBOL's do, and `WORKING-STORAGE` is ordinary storage. It doesn't yet do
+numbers in `DISPLAY` form, big-endian `COMP`, `DISPLAY` of a number, `STRING`, `GO TO` or files; those are
+errors with a line number. It is the compiler behind an HTCPCP coffee pot written in COBOL, an HTTP server
+whose answers match GnuCOBOL's byte for byte.
 
 ## How do we know it's right?
 
@@ -85,9 +110,12 @@ GnuCOBOL says so. [`test/language.cob`](test/language.cob) uses everything in th
 have to match GnuCOBOL's. That compares the JavaScript back end, which shares everything but the last step
 with the GLSL one. The GLSL goes through Khronos's validator.
 
+The C target is held to GnuCOBOL twice: [`test/text.cob`](test/text.cob) has to print what GnuCOBOL prints,
+and `language.cob`, compiled to C, is called from GnuCOBOL's own driver and has to give GnuCOBOL's answers.
+
 The pictures are checked too, over at [iladin.github.io](https://github.com/iladin/iladin.github.io#how-do-we-know-its-right):
 GnuCOBOL draws the same frames on a CPU, one CALL per pixel, and the page compares them with your GPU's.
 
 ```sh
-npm test        # wants gnucobol3 and glslang-tools; skips what it can't find
+npm test        # wants gnucobol3, a C compiler and glslang-tools; skips what it can't find
 ```

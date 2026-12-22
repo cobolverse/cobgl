@@ -1,0 +1,166 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TEXT-TEST.
+      *----------------------------------------------------------------
+      * What the C target adds: text, bytes and the C library. The
+      * C target and GnuCOBOL have to print the same lines.
+      *----------------------------------------------------------------
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 GREETING            PIC X(12) VALUE "Hello".
+       01 SHORT-ONE           PIC X(3).
+       01 LINE-OUT            PIC X(40).
+       01 N                   BINARY-LONG.
+       01 K                   BINARY-LONG.
+       01 LEN                 BINARY-LONG.
+       01 SMALL               BINARY-CHAR UNSIGNED.
+       01 WIDE                BINARY-DOUBLE VALUE -5.
+       01 COUNTER             PIC S9(4) COMP-5 VALUE 7.
+       01 FLAG                PIC X VALUE "N".
+          88 FLAG-ON          VALUE "Y".
+          88 FLAG-OFF         VALUE "N".
+       01 RECORD-A.
+          05 RA-NAME          PIC X(6) VALUE "abc".
+          05 RA-NUM           BINARY-LONG VALUE 258.
+          05 FILLER           PIC X(2) VALUE X"0D0A".
+       01 RECORD-B REDEFINES RECORD-A.
+          05 RB-BYTE          BINARY-CHAR UNSIGNED OCCURS 12.
+       01 TABLE-DATA.
+          05 FILLER PIC X(5) VALUE "red".
+          05 FILLER PIC X(5) VALUE "green".
+          05 FILLER PIC X(5) VALUE "blue".
+       01 TABLE-T REDEFINES TABLE-DATA.
+          05 COLOUR           PIC X(5) OCCURS 3.
+       01 BYTE-GRP.
+          05 BYTE-X           PIC X.
+       01 BYTE-N REDEFINES BYTE-GRP BINARY-CHAR UNSIGNED.
+       01 C-STRING            PIC X(16) VALUE X"6869207468657265000000".
+       PROCEDURE DIVISION.
+       FIRST-PARA.
+           DISPLAY "[" GREETING "]"
+           MOVE GREETING TO SHORT-ONE
+           DISPLAY "[" SHORT-ONE "]"
+           MOVE "wor" TO GREETING(7:3)
+           MOVE "ld" TO GREETING(10:)
+           DISPLAY GREETING
+           MOVE SPACES TO LINE-OUT
+           MOVE 1 TO N
+           PERFORM VARYING K FROM 1 BY 1 UNTIL K > 3
+               MOVE 5 TO LEN
+               PERFORM UNTIL LEN < 1
+                   OR COLOUR(K)(LEN:1) NOT = SPACE
+                   SUBTRACT 1 FROM LEN
+               END-PERFORM
+               MOVE COLOUR(K)(1:LEN) TO LINE-OUT(N:LEN)
+               ADD LEN TO N
+               MOVE "," TO LINE-OUT(N:1)
+               ADD 1 TO N
+           END-PERFORM
+           DISPLAY LINE-OUT(1:N - 2)
+           PERFORM COMPARE-THINGS
+           PERFORM BYTES-AND-CALLS
+           PERFORM CHOOSE
+           DISPLAY "the end" WITH NO ADVANCING
+           DISPLAY "."
+           STOP RUN.
+
+       COMPARE-THINGS.
+           IF GREETING = "Hello world"
+               DISPLAY "padded equal"
+           END-IF
+           IF SHORT-ONE < "Hf"
+               DISPLAY "Hel < Hf"
+           END-IF
+           IF COLOUR(2) > COLOUR(3) AND COLOUR(1) NOT = "red  "
+               DISPLAY "wrong"
+           ELSE
+               DISPLAY "green > blue"
+           END-IF
+           IF LINE-OUT(1:3) = "red" AND LINE-OUT(40:1) = SPACE
+               DISPLAY "ref-mod compares"
+           END-IF
+           MOVE "Mixed Case 123" TO LINE-OUT
+           INSPECT LINE-OUT CONVERTING "abcdefghijklmnopqrstuvwxyz"
+                                    TO "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+           DISPLAY LINE-OUT(1:14)
+           IF FLAG-OFF
+               SET FLAG-ON TO TRUE
+           END-IF
+           IF FLAG-ON AND FLAG = "Y"
+               DISPLAY "flag " FLAG
+           END-IF.
+
+       BYTES-AND-CALLS.
+           IF RB-BYTE(1) = 97 AND RB-BYTE(7) = 2 AND RB-BYTE(8) = 1
+               DISPLAY "little-endian, packed"
+           END-IF
+           MOVE RB-BYTE(11) TO K
+           IF K = 13
+               DISPLAY "hex filler"
+           END-IF
+           MOVE "z" TO BYTE-X
+           MOVE BYTE-N TO K
+           SUBTRACT 100 FROM K
+           IF K = 22
+               DISPLAY "z is 122"
+           END-IF
+           MOVE 200 TO SMALL
+           ADD 100 TO SMALL
+           IF SMALL = 44
+               DISPLAY "a byte wraps"
+           END-IF
+           ADD COUNTER TO WIDE
+           IF WIDE = 2
+               DISPLAY "binary-double"
+           END-IF
+           CALL "inet_addr" USING BY REFERENCE C-STRING RETURNING N
+           IF N = -1
+               DISPLAY "not an address"
+           END-IF
+           MOVE X"312E322E332E3400" TO C-STRING(1:8)
+           CALL "inet_addr" USING BY REFERENCE C-STRING RETURNING N
+           IF N = 67305985
+               DISPLAY "inet_addr 1.2.3.4"
+           END-IF
+           MOVE 0 TO K
+           CALL "inet_aton" USING BY REFERENCE C-STRING
+                BY REFERENCE K RETURNING N
+           IF N = 1 AND K = 67305985
+               DISPLAY "inet_aton wrote K"
+           END-IF
+           CALL "htons" USING BY VALUE 258 RETURNING K
+           IF K = 513
+               DISPLAY "htons"
+           END-IF
+           CALL "ffs" USING BY VALUE COUNTER RETURNING K
+           DISPLAY "ffs " WITH NO ADVANCING
+           IF K = 1
+               DISPLAY "1"
+           END-IF.
+
+       CHOOSE.
+           MOVE 0 TO N
+           PERFORM VARYING K FROM 1 BY 1 UNTIL K > 3
+               EVALUATE COLOUR(K)(1:1)
+                   WHEN "r"
+                   WHEN "R"
+                       ADD 1 TO N
+                   WHEN "g"
+                       ADD 10 TO N
+                   WHEN OTHER
+                       ADD 100 TO N
+               END-EVALUATE
+           END-PERFORM
+           IF N = 111
+               DISPLAY "evaluate on text"
+           END-IF
+           PERFORM EARLY-OUT
+           DISPLAY "after early-out".
+
+       EARLY-OUT.
+           IF N > 0
+               EXIT PARAGRAPH
+           END-IF
+           DISPLAY "not shown".
+
+       FALLS-THROUGH.
+           DISPLAY "not reached: STOP RUN came first".
