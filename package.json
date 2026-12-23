@@ -1,9 +1,9 @@
 {
   "name": "cobgl",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A COBOL compiler whose object computer is your GPU",
   "type": "module",
-  "exports": "./src/cobgl.js",
+  "exports": { ".": "./src/cobgl.js", "./stage": "./src/stage.js", "./sound": "./src/sound.js" },
   "bin": { "cobgl": "bin/cobgl.mjs" },
   "files": ["src", "bin"],
   "engines": { "node": ">=20" },

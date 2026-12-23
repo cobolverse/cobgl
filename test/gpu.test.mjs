@@ -1,0 +1,199 @@
+// The GLSL, run by a real WebGL 2 in Chrome: the answers GnuCOBOL and the
+// JavaScript back end agree on, out of a shader, and everything the stage promises.
+// Skipped where there is no Playwright, unless GPU=1 says there must be one.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import { compile } from '../src/cobgl.js';
+import { INPUTS, called } from './programs.mjs';
+
+const root = new URL('..', import.meta.url), require = createRequire(import.meta.url);
+const file = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+const card = s => s.split('\n').map(l => l && '       ' + l).join('\n');
+let chromium, options = {}, browser, server, page;
+try { ({ chromium } = require('playwright')); } catch { try { ({ chromium } = require('playwright-core')); options = { channel: 'chrome' }; } catch { if (process.env.GPU) throw new Error('GPU=1 needs playwright or playwright-core.'); } }
+const skip = !chromium && 'no playwright here';
+
+before(async () => {
+  if (skip) return;
+  server = createServer((q, res) => {
+    const js = q.url.startsWith('/src/');
+    res.writeHead(200, { 'content-type': js ? 'text/javascript' : 'text/html' }).end(js ? fs.readFileSync(new URL('.' + q.url, root)) : '<!doctype html><title>t</title>');
+  }).listen(0);
+  browser = await chromium.launch({ ...options, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  page = await browser.newPage();
+  await page.goto(`http://localhost:${server.address().port}/`);
+  await page.evaluate(async () => {
+    const { createStage } = await import('/src/stage.js');
+    window.stage = (w, h, o) => createStage(document.createElement('canvas'), { size: [w, h], fullPrecision: true, ...o });
+    window.red = (s, name) => Array.from(s.read(name)).filter((_, i) => i % 4 === 0);
+    window.must = r => { if (!r.ok) throw new Error(`${r.error.file}:${r.error.line}: ${r.error.message}`); return r; };
+  });
+});
+after(async () => { await browser?.close(); server?.close(); });
+
+const pixel = ({ id = 'T', ws = '', local = '', link = '', body, more = '' }) => card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. ${id}.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+${ws}
+LOCAL-STORAGE SECTION.
+01 I PIC S9(9) COMP-5.
+01 J PIC S9(9) COMP-5.
+${local}
+LINKAGE SECTION.
+01 PIXEL.
+   05 PX COMP-1.
+   05 PY COMP-1.
+${link}
+01 TINT.
+   05 R COMP-1.
+PROCEDURE DIVISION.
+MAIN-LINE.
+${body}
+    GOBACK.
+${more}`);
+const PICTURE = name => `01 ${name}.
+   05 ${name}-ROW OCCURS 64 TIMES.
+      10 ${name}-DOT OCCURS 64 TIMES.
+         15 ${name}-R COMP-1.
+         15 ${name}-G COMP-1.
+         15 ${name}-B COMP-1.`;
+
+// A GPU's SIN may be off by 1 in 2048, and Chrome's software one takes some of that.
+for (const [f, programs, slack] of [['language.cob', {}, 5e-4], ['bytes.cob', {}, 1e-6], ['calls.cob', called, 1e-6]]) {
+  test(`${f} gives the same answers on a GPU`, { skip }, async () => {
+    const source = file(f), js = compile(source, { target: 'js', programs });
+    const wrapper = pixel({ local: '01 ANSWERS.\n   05 ANS COMP-2 OCCURS 60 TIMES.', link: '01 INPUTS.\n   05 A COMP-2.\n   05 B COMP-2.',
+      body: `    CALL "${js.program}" USING INPUTS ANSWERS\n    COMPUTE I = PX + 0.5\n    MOVE ANS(I) TO R` });
+    const got = await page.evaluate(([w, p, inputs]) => {
+      const s = stage(60, 1, { programs: p });
+      must(s.edit(w));
+      return inputs.map(([A, B]) => { s.reset(); s.frame({ A, B }); return red(s); });
+    }, [wrapper, { ...programs, [js.program]: source }, INPUTS]);
+    INPUTS.forEach(([a, b], k) => {
+      const p = new Function(js.code)(); p.L.A = a; p.L.B = b; p.RUN();
+      p.L.ANS.forEach((w, i) => assert.ok(Math.abs(w - got[k][i]) <= slack * Math.max(1, Math.abs(w)), `A=${a} B=${b} ANS(${i + 1}): JavaScript ${w}, GPU ${got[k][i]}`));
+    });
+  });
+}
+
+test('WORKING-STORAGE is still there next frame, pixel by pixel, and reset() puts it back', { skip }, async () => {
+  const source = pixel({ ws: '01 TICKS COMP-1 VALUE 10.\n01 MEMO.\n   05 MEMO-N PIC 9(4) VALUE 7.\n   05 MEMO-T PIC X(3) VALUE "ABC".\n01 MARKS.\n   05 MARK PIC S9(9) COMP-5 OCCURS 5 TIMES.',
+    body: '    ADD PX TO TICKS\n    ADD 1 TO MEMO-N MARK(5)\n    IF MEMO-T = "ABC"\n        MOVE "XYZ" TO MEMO-T\n        ADD 1000 TO TICKS\n    END-IF\n    COMPUTE R = TICKS + MEMO-N * 10000 + MARK(5) * 100000' });
+  const got = await page.evaluate(src => {
+    const s = stage(3, 1), out = [];
+    must(s.edit(src));
+    s.frame(); out.push(red(s)); s.frame(); s.frame(); out.push(red(s));
+    must(s.edit(src.replace('VALUE 10', 'VALUE 20').replace('* 10000 ', '* 10000 + 0 '))); s.frame(); out.push(red(s));      // an edit keeps it
+    s.reset(); s.frame(); out.push(red(s));
+    s.size = [2, 1]; s.frame(); out.push(red(s));
+    return out;
+  }, source);
+  const at = (n, start, w = 3) => [0.5, 1.5, 2.5].slice(0, w).map(x => start + 1000 + n * x + (7 + n) * 10000 + n * 100000);
+  assert.deepEqual(got, [at(1, 10), at(3, 10), at(4, 10), at(1, 20), at(1, 20, 2)]);
+});
+
+test('a program that IS INITIAL starts from its VALUEs every time', { skip }, async () => {
+  const got = await page.evaluate(src => { const s = stage(1, 1); must(s.edit(src)); s.frame(); s.frame(); s.frame(); return red(s); },
+    pixel({ id: 'T IS INITIAL', ws: '01 TICKS COMP-1 VALUE 5.', body: '    ADD 1 TO TICKS\n    MOVE TICKS TO R' }));
+  assert.deepEqual(got, [6]);
+});
+
+test('an EXTERNAL record is the same one in every program', { skip }, async () => {
+  const share = '01 SHARED IS EXTERNAL.\n   05 SHARED-N COMP-1.\n   05 SHARED-I PIC S9(9) COMP-5.';
+  const got = await page.evaluate(([a, b]) => {
+    const s = stage(2, 1); must(s.edit([{ pixel: a, to: 'ONE' }, { pixel: b }]));
+    s.frame(); const first = red(s); s.frame(); return [first, red(s)];
+  }, [pixel({ id: 'WRITER', ws: share, body: '    ADD PX TO SHARED-N\n    ADD 1 TO SHARED-I\n    MOVE 0 TO R' }), pixel({ id: 'READER', ws: share, body: '    COMPUTE R = SHARED-N + SHARED-I * 100' })]);
+  assert.deepEqual(got, [[100.5, 101.5], [201, 203]]);
+});
+
+test('a pass can draw a picture that another reads, and LAST-FRAME is its own last one', { skip }, async () => {
+  const got = await page.evaluate(([a, b]) => {
+    const s = stage(4, 4); must(s.edit([{ pixel: a, to: 'GLOW', scale: 0.5 }, { pixel: b }]));
+    s.frame(); const first = red(s); s.frame(); return [first, red(s), red(s, 'GLOW')];
+  }, [pixel({ id: 'DIM', link: PICTURE('LAST-FRAME'), body: '    COMPUTE R = LAST-FRAME-R(1, 2) + PX + PY * 10' }),
+    pixel({ id: 'LOOK', link: PICTURE('GLOW'), body: '    COMPUTE I = PX / 2 + 0.75\n    COMPUTE J = PY / 2 + 0.75\n    MOVE GLOW-R(J, I) TO R' })]);
+  assert.deepEqual(got[2], [5.5 + 6.5, 6.5 + 6.5, 15.5 + 6.5, 16.5 + 6.5]);
+  assert.deepEqual(got[0].slice(0, 4), [5.5, 5.5, 6.5, 6.5]);
+  assert.deepEqual(got[1].slice(0, 4), [12, 12, 13, 13]);
+});
+
+test('a vertex program hands records to the pixel program', { skip }, async () => {
+  const vertex = card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. DOTS.
+DATA DIVISION.
+LOCAL-STORAGE SECTION.
+01 LETTERS-4 PIC X(4) VALUE "ABCD".
+LINKAGE SECTION.
+01 VERTEX.
+   05 VERTEX-NO PIC S9(9) COMP-5.
+01 SPOT.
+   05 SPOT-X COMP-1.
+   05 SPOT-Y COMP-1.
+01 POINT-SIZE COMP-1.
+01 LETTER.
+   05 LETTER-C PIC X.
+   05 LETTER-N PIC 9(3).
+01 SHADE.
+   05 SHADE-A COMP-1.
+   05 SHADE-N PIC S9(9) COMP-5.
+PROCEDURE DIVISION USING VERTEX SPOT POINT-SIZE LETTER SHADE.
+MAIN-LINE.
+    COMPUTE SPOT-X = (VERTEX-NO + 0.5) / 2 - 1
+    MOVE 0 TO SPOT-Y
+    MOVE 1 TO POINT-SIZE
+    MOVE LETTERS-4(VERTEX-NO + 1:1) TO LETTER-C
+    COMPUTE LETTER-N = VERTEX-NO * 10
+    COMPUTE SHADE-A = VERTEX-NO * 0.25
+    MOVE VERTEX-NO TO SHADE-N
+    GOBACK.`);
+  const dots = pixel({ link: '01 LETTER.\n   05 LETTER-C PIC X.\n   05 LETTER-N PIC 9(3).\n01 SHADE.\n   05 SHADE-A COMP-1.\n   05 SHADE-N PIC S9(9) COMP-5.\n01 POINT-AT.\n   05 AT-X COMP-1.\n   05 AT-Y COMP-1.',
+    body: '    COMPUTE R = FUNCTION ORD(LETTER-C) * 1000 + LETTER-N\n              + SHADE-A + SHADE-N * 100000 + AT-X + AT-Y' });
+  const got = await page.evaluate(([v, p, base]) => {
+    const s = stage(4, 1); must(s.edit([{ pixel: base }, { vertex: v, pixel: p, mode: 'points', count: 4, blend: 'add' }])); s.frame(); return red(s);
+  }, [vertex, dots, pixel({ body: '    MOVE 0.5 TO R' })]);
+  assert.deepEqual(got, [0, 1, 2, 3].map(i => 0.5 + (66 + i) * 1000 + i * 10 + i * 0.25 + i * 100000 + 1));
+  const wrong = await page.evaluate(([v, p]) => stage(1, 1).edit([{ vertex: v, pixel: p }]), [vertex, dots.replace('SHADE-A COMP-1', 'SHADE-A PIC S9(9) COMP-5')]);
+  assert.match(wrong.error.message, /SHADE is laid out differently/);
+});
+
+test('the page fills LINKAGE: numbers, text and tables', { skip }, async () => {
+  const got = await page.evaluate(src => {
+    const s = stage(1, 1); must(s.edit(src));
+    s.frame({ LYRIC: 'B', COUNTED: 42, HOW: 3, LEVELS: Float32Array.of(1, 2, 4), NOBODY: 1 }); const a = red(s)[0];
+    s.frame({ 'LINE-TEXT': ['A', 'C'] }); return [a, red(s)[0]];
+  }, pixel({ link: '01 LYRIC PIC X(4).\n01 LINES-IN.\n   05 LINE-IN OCCURS 2 TIMES.\n      10 LINE-TEXT PIC X(3).\n   05 COUNTED PIC S9(5) COMP-3.\n01 HOW PIC S9(9) COMP-5.\n01 LEVELS.\n   05 LEVEL COMP-1 OCCURS 3 TIMES.',
+    body: '    COMPUTE R = FUNCTION ORD(LYRIC(1:1)) + COUNTED * 100\n              + LEVEL(HOW) * 10000\n    IF LYRIC = "B" AND LINE-TEXT(2) = "C"\n        ADD 0.5 TO R\n    END-IF' }));
+  assert.deepEqual(got, [67 + 4200 + 40000, 67 + 4200 + 40000 + 0.5]);
+});
+
+test('a VALUE is a dial: changing it compiles nothing, and a mistake keeps the last picture', { skip }, async () => {
+  const source = pixel({ ws: '01 SPEED COMP-1 VALUE 1.5.\n   88 SPEED-RANGE VALUE 0 THRU 4.\n01 STEPS PIC S9(9) COMP-5 VALUE 3.', body: '    COMPUTE R = SPEED + STEPS * 100' });
+  const got = await page.evaluate(async src => {
+    const { withDial } = await import('/src/cobgl.js');
+    const s = stage(1, 1), first = must(s.edit(src)); s.frame(); const out = [red(s)[0]], dial = first.dials.find(d => d.name === 'SPEED');
+    const turned = must(s.edit(withDial(src, dial, 2.25))); s.frame(); out.push(turned.compiled, red(s)[0]);
+    s.turn('STEPS', 9); s.frame(); out.push(red(s)[0]); s.turn('STEPS'); s.frame(); out.push(red(s)[0]);
+    const bad = s.edit(src.replace('MAIN-LINE.', 'MAIN-LINE.\n           MOVE NOTHING TO R')); s.frame();
+    return { out, dial, error: bad.error, still: red(s)[0] };
+  }, source);
+  assert.deepEqual(got.out, [301.5, 0, 302.25, 902.25, 302.25]);
+  assert.equal(got.still, 302.25);
+  assert.deepEqual([got.dial.min, got.dial.max, got.dial.value, got.dial.type], [0, 4, 1.5, 'float']);
+  assert.match(got.error.message, /NOTHING is not defined/); assert.ok(got.error.line > 0);
+});
+
+test('passes have names: a scene can change without compiling, and a mistake names its pass', { skip }, async () => {
+  const got = await page.evaluate(([a, b, c]) => {
+    const s = stage(1, 1), list = [{ name: 'ONE', pixel: a, to: 'PLATE' }, { name: 'TWO', pixel: b, to: 'PLATE' }, { name: 'PRESS', pixel: c }];
+    must(s.edit(list));
+    const out = [['ONE', 'PRESS'], ['TWO', 'PRESS'], ['PRESS'], ['ONE', 'PRESS']].map(only => { s.frame({}, { only }); return red(s)[0]; });
+    list[1] = { ...list[1], pixel: b.replace('GOBACK', 'GO TO X') };
+    return [out, s.edit(list).error.name];
+  }, [pixel({ id: 'ONE', ws: '01 TICKS COMP-1 VALUE 0.', body: '    ADD 1 TO TICKS\n    MOVE TICKS TO R' }), pixel({ id: 'TWO', body: '    MOVE 50 TO R' }), pixel({ id: 'PRESS', link: PICTURE('PLATE'), body: '    MOVE PLATE-R(1, 1) TO R' })]);
+  assert.deepEqual(got, [[1, 50, 50, 2], 'TWO']);
+});

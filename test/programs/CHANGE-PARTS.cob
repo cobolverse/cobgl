@@ -1,0 +1,14 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CHANGE-PARTS.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01 PIECES.
+          05 PIECE-A PIC X(3).
+          05 PIECE-N PIC 9(3).
+          05 PIECE-F COMP-1.
+       PROCEDURE DIVISION USING PIECES.
+       MAIN-LINE.
+           MOVE "Q" TO PIECE-A
+           ADD 1 TO PIECE-N
+           COMPUTE PIECE-F = PIECE-F * PIECE-N
+           GOBACK.

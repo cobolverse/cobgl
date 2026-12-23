@@ -44,6 +44,7 @@ export function editor(el, { label, onChange, wait = 180 }) {
     area, pre,
     get text() { return area.value; },
     set(text) { area.value = text; mark = undefined; paint(); el.scrollTo(0, 0); clearTimeout(timer); onChange(text); },
+    replace(text) { area.value = text; clearTimeout(timer); onChange(text); },
     mark(fn) { mark = fn; paint(); },
     line(n) { return $(`[data-l="${n}"]`, pre); },
     show(n) { const l = this.line(n); if (l) el.scrollTo({ top: l.offsetTop - el.clientHeight / 3, behavior: "smooth" }); },
