@@ -101,12 +101,12 @@ refused('an undefined name', { body: '    MOVE NOPE TO R' }, /NOPE is not define
 refused('recursion', { body: '    PERFORM LOOP-A', more: 'LOOP-A.\n    PERFORM LOOP-A.' }, /performs itself/);
 refused('writing to WORKING-STORAGE', { ws: '01 W COMP-1.', body: '    MOVE 1 TO R W' }, /WORKING-STORAGE/);
 refused('writing to a texture', { link: TABLE, body: '    MOVE 1 TO R RED(1, 1)' }, /texture/);
-refused('text', { local: '01 S PIC X(4).' }, /PIC X\(4\) isn't supported/);
+refused('text moved to a number', { local: '01 S PIC X(4).', body: '    MOVE S TO R' }, /R is a number, and this moves text to it/, 19);
 refused('reserved words as names', { local: '01 DAY COMP-1.' }, /reserved word/);
 refused('a verb it does not know', { body: '    ACCEPT A' }, /found ACCEPT/);
 refused('DISPLAY, which needs the C target', { body: '    MOVE 1 TO R\n    DISPLAY "hi"' }, /DISPLAY needs the C target/, 20);
 refused('CALL, which needs the C target', { body: '    MOVE 1 TO R\n    CALL "abs" USING BY VALUE I' }, /CALL needs the C target/, 20);
-refused('text, wherever it is', { local: '01 S PIC X(4).' }, /Text needs the C target/);
+refused('PIC N', { local: '01 S PIC N(4).' }, /PIC N\(4\) isn't supported/);
 refused('a wrong number of subscripts', { link: TABLE, body: '    MOVE RED(1) TO R' }, /needs 2 subscripts/);
 
 test('text past column 72 does not exist', () => {
