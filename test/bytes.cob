@@ -105,8 +105,13 @@
            PERFORM SUM-STORE
            MOVE N TO ANS(6)
            COMPUTE J = A * 12345 - B * 77
-           MOVE J TO S-SHOWN S-SIGNED S-PACKED S-PACKED-U S-COMP
-                     S-COMP-U S-COMP-4 S-NATIVE-4 S-LONG S-LONG-2
+           MOVE J TO S-SHOWN S-SIGNED S-PACKED-U S-COMP S-COMP-U
+                     S-COMP-4 S-NATIVE-4 S-LONG S-LONG-2
+      *    An even number of COMP-3 digits leaves half a byte over.
+      *    GnuCOBOL 3.2 lets a fifth digit into it and 3.1 doesn't,
+      *    so this one gets a number that fits.
+           COMPUTE J = FUNCTION REM(J, 10000)
+           MOVE J TO S-PACKED
            COMPUTE J = A * 9
            MOVE J TO S-NATIVE S-NATIVE-U S-CHAR S-SHORT
            MOVE A TO S-FLOAT
