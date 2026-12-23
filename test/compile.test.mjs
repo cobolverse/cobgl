@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { compile, CobolError } from '../src/cobgl.js';
+import { compile, withDial, pack, CobolError } from '../src/cobgl.js';
+import { LIBRARY } from '../src/library.js';
+import { measure } from '../src/sound.js';
 
 const file = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
 const card = s => s.split('\n').map(l => l && (l[0] === '*' ? '      ' + l : '       ' + l)).join('\n');
@@ -122,6 +124,52 @@ test('linkage says how to fill the LINKAGE SECTION, on both back ends', () => {
     assert.equal(red.dims.length, 2); assert.ok(red.id); assert.match(red.type, /^(int|float)$/);
     assert.ok(linkage.some(r => r.name === 'PIXEL'));
   }
+});
+
+test('every letter of DRAW-TEXT has its eight rows', () => {
+  const glyphs = LIBRARY['DRAW-TEXT'].match(/VALUE X"[0-9A-F]*"/g);
+  assert.equal(glyphs.length, 95);
+  for (const [i, g] of glyphs.entries()) assert.equal(g.length, 'VALUE X""'.length + 16, `letter ${String.fromCharCode(32 + i)}`);
+  assert.equal(glyphs[101 - 32], 'VALUE X"00001E333F031E00"');         // e
+});
+
+const sub = (linkage, using, body) => card(`IDENTIFICATION DIVISION.\nPROGRAM-ID. SUBPROGRAM.\nDATA DIVISION.\nLINKAGE SECTION.\n${linkage}\nPROCEDURE DIVISION USING ${using}.\nMAIN-LINE.\n${body}\n    GOBACK.`);
+const N = '01 N PIC S9(9) COMP-5.', X4 = '01 S PIC X(4).';
+for (const [what, source, body, message] of [
+  ['too few arguments', sub(N, 'N', '    ADD 1 TO N'), '    CALL "SUBPROGRAM"', /takes 1 argument, not 0/],
+  ['a float for a whole number', sub(N, 'N', '    ADD 1 TO N'), '    CALL "SUBPROGRAM" USING A', /N and A are laid out differently/],
+  ['numbers for text', sub(X4, 'S', '    MOVE SPACE TO S'), '    CALL "SUBPROGRAM" USING A', /S is text, and A is numbers/],
+  ['text that is too short', sub(X4, 'S', '    MOVE SPACE TO S'), '    CALL "SUBPROGRAM" USING "AB"', /S is 4 bytes, and this CALL passes 2/],
+  ['writing to a literal', sub(X4, 'S', '    MOVE SPACE TO S'), '    CALL "SUBPROGRAM" USING "ABCD"', /can't be written to/],
+  ['BY VALUE', sub(N, 'N', '    ADD 1 TO N'), '    CALL "SUBPROGRAM" USING BY VALUE I', /BY VALUE is for the C library/],
+  ['a program that CALLs itself', sub(N, 'N', '    CALL "SUBPROGRAM" USING N'), '    CALL "SUBPROGRAM" USING I', /calling itself/],
+]) test(`CALL refuses ${what}`, () => assert.throws(() => compile(pixel({ body: '    MOVE 1 TO R\n' + body }), { programs: { SUBPROGRAM: source } }), e => e instanceof CobolError && message.test(e.message) && e.line > 0));
+
+refused('a float of eight bytes among text', { local: '01 G.\n   05 S PIC X.\n   05 D COMP-2.', body: '    MOVE D TO R' }, /use COMP-1/);
+refused('writing to text the page sets', { link: '01 LYRIC PIC X(4).', body: '    MOVE 1 TO R\n    MOVE "A" TO LYRIC' }, /set by the page/);
+refused('EXTERNAL without a page that keeps it', { ws: '01 G IS EXTERNAL.\n   05 H COMP-1.', body: '    MOVE H TO R' }, /memory: true/);
+
+test('withDial changes one VALUE and stays inside column 72', () => {
+  const src = pixel({ ws: '01 SPEED COMP-1 VALUE -1.5.', body: '    MOVE SPEED TO R' }), [dial] = compile(src).dials;
+  assert.equal(dial.value, -1.5);
+  assert.match(withDial(src, dial, 0.123456), /VALUE 0\.1235\./);
+  assert.match(withDial(src, dial, 3), /VALUE 3\./);
+  const tight = src.replace('01 SPEED COMP-1 VALUE -1.5.', '01 SPEED COMP-1 VALUE'.padEnd(59) + '-1.5.'), far = compile(tight).dials[0];
+  const turned = withDial(tight, far, 12.34567);
+  assert.ok(turned.split('\n')[far.line - 1].length <= 72); assert.ok(Math.abs(compile(turned).dials[0].value - 12.3) < 0.06);
+});
+
+test('pack fills a record as COBOL lays it out', () => {
+  const [record] = compile(pixel({ link: '01 G.\n   05 S PIC X(3).\n   05 N PIC S9(3) COMP-3.\n   05 T PIC X(2) OCCURS 2 TIMES.', body: '    COMPUTE R = N + FUNCTION ORD(S(1:1)) + FUNCTION ORD(T(1)(1:1))' })).linkage.filter(r => r.name === 'G');
+  assert.deepEqual([...pack(record, { S: 'A', N: -42, T: ['B', 'CD'] })], [65, 32, 32, 0x04, 0x2d, 66, 32, 67, 68, 0, 0, 0]);
+});
+
+test('measure hears bass, and a beat only when it jumps', () => {
+  const bins = new Uint8Array(1024), memory = {}, at = (s, bass) => { bins.fill(bass, 0, 8); return measure(bins, 48000, s, memory); };
+  assert.equal(at(0, 20).BEAT, 0); assert.equal(at(0.02, 20).BEAT, 0);
+  const hit = at(0.04, 240);
+  assert.equal(hit.BEAT, 1); assert.ok(hit.BASS > 0.9 && hit.TREBLE === 0); assert.ok(hit.SPECTRUM[0] > hit.SPECTRUM[63]);
+  assert.ok(at(0.3, 240).BEAT < 0.5);
 });
 
 test('the command line', () => {

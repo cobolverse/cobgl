@@ -25,6 +25,7 @@
     <div>
       <h1>Your GPU is running COBOL</h1>
       <p class="lead">The program here is called once for every pixel, every frame. cobgl compiled it to a shader as this page loaded. Change a number and see.</p>
+      <p class="what" id="what"></p>
     </div>
     <div class="desk" id="desk">
       <div class="row" id="pick" role="group" aria-label="Program"></div>
@@ -32,6 +33,7 @@
         <header><span id="file"></span> <span class="right"><button class="btn s" id="show" type="button" aria-pressed="false">Show the GLSL</button></span></header>
         <div id="src"></div>
         <pre id="made" tabindex="0" hidden aria-label="Generated GLSL"></pre>
+        <div id="dials" hidden></div>
         <p id="said" role="status"></p>
       </div>
     </div>
@@ -41,7 +43,7 @@
 <section id="means">
   <div class="wrap">
     <h2>What COBOL means on a GPU</h2>
-    <p>A shader is a small program with inputs, an output and no memory of last time. The LINKAGE SECTION already says which is which.</p>
+    <p>A shader is a small program with inputs, an output and no memory of last time. The LINKAGE SECTION already says which is which, and <code>src/stage.js</code> adds the memory.</p>
     <div class="scroll"><table>
       <thead><tr><th>In the COBOL</th><th>On the GPU</th></tr></thead>
       <tbody>
@@ -50,7 +52,12 @@
         <tr><td>Any other 01 in LINKAGE</td><td>Uniforms, set by the page: here <code>CLOCK</code>, <code>SCREEN-W</code> and the pointer</td></tr>
         <tr><td>An 01 with <code>OCCURS</code></td><td>A texture</td></tr>
         <tr><td><code>LOCAL-STORAGE</code></td><td>The pixel's own variables, fresh every time</td></tr>
-        <tr><td><code>WORKING-STORAGE</code></td><td>Constants. It should outlive the call, and a pixel has no previous call, so writing to it is an error</td></tr>
+        <tr><td><code>WORKING-STORAGE</code></td><td>Each pixel's own, and still there next frame. A number with a <code>VALUE</code> that nothing writes is a dial: change it and nothing is compiled</td></tr>
+        <tr><td><code>01 GLOW IS EXTERNAL</code></td><td>The same record in every program that draws the frame</td></tr>
+        <tr><td><code>01 LAST-FRAME</code></td><td>The picture before this one, to read at any pixel</td></tr>
+        <tr><td><code>01 VERTEX</code></td><td>A vertex program. The records it writes go on to the pixel program</td></tr>
+        <tr><td><code>PIC X</code>, <code>COMP-3</code>, <code>REDEFINES</code></td><td>The same bytes GnuCOBOL would store</td></tr>
+        <tr><td><code>CALL "DRAW-TEXT"</code></td><td>Another COBOL program, linked into the shader</td></tr>
         <tr><td><code>PERFORM</code></td><td>A function call</td></tr>
       </tbody>
     </table></div>
@@ -59,15 +66,17 @@
 <section style="padding-top:0">
   <div class="wrap cols">
     <div><h2>Checked against GnuCOBOL</h2>
-      <p>One test program uses everything cobgl understands. GnuCOBOL runs it too, and the answers have to match. Khronos's validator reads the GLSL.</p>
-      <p>There is no text, no fixed-point decimals, no files and no <code>GO TO</code>. Using them is an error with a line number. Try it in the editor.</p>
+      <p>Three test programs use what cobgl understands. GnuCOBOL runs them, cobgl's JavaScript runs them, and Chrome's WebGL runs them as shaders. The answers have to match.</p>
+      <p>There are no fixed-point decimals, no files and no <code>GO TO</code>. Using them is an error with a line number. Try it in the editor.</p>
       <p>For bigger pictures, the worlds on <a href="https://cobolverse.github.io/">cobolverse.github.io</a> are cobgl programs of up to several hundred lines.</p></div>
     <div id="use"><h2>Use it</h2>
-      <p>It is one JavaScript module with no dependencies and no build step.</p>
-      <div class="pane"><pre>import { compile } from './cobgl/src/cobgl.js';
+      <p>It is a few JavaScript modules with no dependencies and no build step. The stage runs your COBOL on a canvas:</p>
+      <div class="pane"><pre>import { createStage } from './cobgl/src/stage.js';
 
-const { code, uniforms } = compile(source);</pre></div>
-      <p>Or from a terminal:</p>
+const stage = createStage(canvas);
+const { ok, error } = stage.edit(source);
+stage.frame({ CLOCK: seconds, LYRIC: 'HELLO' });</pre></div>
+      <p>Or compile it from a terminal and use the shader anywhere:</p>
       <div class="pane"><pre>npx github:cobolverse/cobgl world.cob &gt; world.frag</pre></div></div>
   </div>
 </section>
