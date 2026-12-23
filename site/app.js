@@ -106,8 +106,7 @@ addEventListener("pointermove", (e) => {
   pointer.y = 1 - (2 * e.clientY) / innerHeight;
 }, { passive: true });
 
-// One frame. Programs that need too long for a frame get fewer pixels.
-let clock = 0, before = 0, slow = 0;
+let clock = 0, before = 0;
 function draw() {
   stage?.frame({ CLOCK: clock, "POINTER-X": pointer.x, "POINTER-Y": pointer.y });
 }
@@ -120,9 +119,26 @@ function frame(ms) {
   before = ms;
   if (!visible || still.matches) return;
   clock += Math.min(took, 100) / 1000;
-  slow = took > 40 && took < 1000 ? slow + 1 : 0;
-  if (slow > 12 && stage.scale > 0.25) { stage.scale *= 0.7; slow = 0; }
   draw();
+  watch();
+}
+
+// A GPU that can't keep up is still busy 40 ms after a CALL, or it holds up the page so that the timer
+// here comes late. After more than half a second of that, it gets fewer pixels. The time between frames
+// can't tell: a browser also holds back the frames of a window it thinks nobody looks at.
+let late = [], watching = false;
+function watch() {
+  const { gl } = stage, done = !watching && gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), start = performance.now();
+  if (!done) return;
+  gl.flush();
+  watching = true;
+  setTimeout(() => {
+    const took = performance.now() - start, busy = gl.getSyncParameter(done, gl.SYNC_STATUS) === gl.UNSIGNALED;
+    watching = false;
+    gl.deleteSync(done);
+    late = busy || took > 120 ? [...late, took] : [];
+    if (late.length > 3 && late.reduce((a, b) => a + b) > 500 && stage.scale > 0.25) { stage.scale *= 0.7; late = []; }
+  }, 40);
 }
 
 const asked = decodeURIComponent(location.hash.slice(1)).toUpperCase();
