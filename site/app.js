@@ -123,20 +123,24 @@ function frame(ms) {
 }
 
 // When frames come slowly, find out whether the GPU is why. A browser also holds back the frames of a
-// window it thinks nobody looks at, and a fence is only done with the next frame there. So draw one frame
-// and wait for a pixel of it: that takes as long as the GPU does. Too long, and it gets fewer pixels.
+// window it thinks nobody looks at, and then the first wait for the GPU is a wait for the browser too. So
+// draw three frames at once, wait for a pixel of each, and go by the quickest. Too long, and it gets fewer pixels.
 let slow = 0;
 const drawn = new Uint8Array(4);
 function watch(took) {
-  slow = took > 40 ? slow + 1 : 0;
-  if (slow < 12 || stage.scale <= 0.25) return draw();
-  const { gl } = stage, wait = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, drawn);
-  slow = 0;
-  wait();
-  const start = performance.now();
   draw();
+  slow = took > 40 ? slow + 1 : 0;
+  if (slow < 12 || stage.scale <= 0.25) return;
+  slow = 0;
+  const { gl } = stage, wait = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, drawn);
   wait();
-  if (performance.now() - start > 30) stage.scale *= 0.7;
+  const quickest = Math.min(...[1, 2, 3].map(() => {
+    const start = performance.now();
+    draw();
+    wait();
+    return performance.now() - start;
+  }));
+  if (quickest > 30) stage.scale *= 0.7;
 }
 
 const asked = decodeURIComponent(location.hash.slice(1)).toUpperCase();
