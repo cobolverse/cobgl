@@ -119,26 +119,24 @@ function frame(ms) {
   before = ms;
   if (!visible || still.matches) return;
   clock += Math.min(took, 100) / 1000;
-  draw();
-  watch();
+  watch(took);
 }
 
-// A GPU that can't keep up is still busy 40 ms after a CALL, or it holds up the page so that the timer
-// here comes late. After more than half a second of that, it gets fewer pixels. The time between frames
-// can't tell: a browser also holds back the frames of a window it thinks nobody looks at.
-let late = [], watching = false;
-function watch() {
-  const { gl } = stage, done = !watching && gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), start = performance.now();
-  if (!done) return;
-  gl.flush();
-  watching = true;
-  setTimeout(() => {
-    const took = performance.now() - start, busy = gl.getSyncParameter(done, gl.SYNC_STATUS) === gl.UNSIGNALED;
-    watching = false;
-    gl.deleteSync(done);
-    late = busy || took > 120 ? [...late, took] : [];
-    if (late.length > 3 && late.reduce((a, b) => a + b) > 500 && stage.scale > 0.25) { stage.scale *= 0.7; late = []; }
-  }, 40);
+// When frames come slowly, find out whether the GPU is why. A browser also holds back the frames of a
+// window it thinks nobody looks at, and a fence is only done with the next frame there. So draw one frame
+// and wait for a pixel of it: that takes as long as the GPU does. Too long, and it gets fewer pixels.
+let slow = 0;
+const drawn = new Uint8Array(4);
+function watch(took) {
+  slow = took > 40 ? slow + 1 : 0;
+  if (slow < 12 || stage.scale <= 0.25) return draw();
+  const { gl } = stage, wait = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, drawn);
+  slow = 0;
+  wait();
+  const start = performance.now();
+  draw();
+  wait();
+  if (performance.now() - start > 30) stage.scale *= 0.7;
 }
 
 const asked = decodeURIComponent(location.hash.slice(1)).toUpperCase();
