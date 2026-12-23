@@ -8,7 +8,7 @@ It runs in the browser or in Node, and has no dependencies and no build step.
 cobgl compiles as the page loads.
 
 **Try it yourself: [cobolverse.github.io/cobgl](https://cobolverse.github.io/cobgl/)**, where you edit a program and the picture
-behind it changes.
+behind it changes, and drag a slider and the COBOL changes.
 
 ```cobol
        LINKAGE SECTION.
@@ -39,12 +39,17 @@ const { code, uniforms, samplers } = compile(source, { books: { SPACE: copybookT
 | `books` | copybooks, name to text, for `COPY` |
 | `target` | `'glsl'` (the default), `'js'` or `'c'` |
 | `file` | the name to use in errors |
+| `programs` | the programs this one may `CALL`, PROGRAM-ID to text |
+| `memory` | GLSL: `true` if the page keeps `WORKING-STORAGE` and `EXTERNAL` records between frames. [The stage](#the-stage) does |
+| `dials` | GLSL: `true` makes a uniform of every `WORKING-STORAGE` number that has a `VALUE` and that nothing writes to |
+| `from` | GLSL: what `compile` returned for the vertex program whose records this pixel program reads |
 
 You get back `code`, `program` (the PROGRAM-ID), `linkage`, `copied`, `lines`, `paragraphs` and `ms`. `linkage`
 is every 01 in the LINKAGE SECTION, `{ name, fields: [{ name, id, type, dims }] }`, which is what you need to size a
 texture or to pass one program's records to another. For GLSL there are
 also `uniforms` (`{ name, id, type }`) and `samplers` (`{ name, id, int }`): `name` is the COBOL name, `id` is
-the one to look up in the shader. A mistake in the COBOL throws a `CobolError` with a `line` and a `file`.
+the one to look up in the shader. There are `dials`, `{ name, id, type, value, min, max, line, col, file, program }`,
+and what a page needs to keep a program's storage: `state`, `externals` and, for a vertex program, `passes`. A mistake in the COBOL throws a `CobolError` with a `line` and a `file`.
 
 With `target: 'js'`, `new Function(code)()` gives you `{ L, RUN }`. Put values in `L`, the LINKAGE SECTION
 (hyphens become underscores), then call `RUN()`. `WORKING-STORAGE` can be written there, and it persists.
@@ -61,25 +66,82 @@ npx github:cobolverse/cobgl -t c server.cob > server.c && cc -O2 server.c -o ser
 
 [`examples/`](examples/) is a whole page in 30 lines. Serve this directory and open `/examples/`.
 
+## The stage
+
+`src/stage.js` runs COBOL on a canvas, so that you don't have to write any WebGL:
+
+```js
+import { createStage } from './cobgl/src/stage.js';
+
+const stage = createStage(canvas);
+const { ok, error, dials } = stage.edit(source);     // a mistake is reported, and the last picture stays
+stage.frame({ CLOCK: seconds, LYRIC: 'HELLO', SPECTRUM: levels });
+```
+
+`frame` draws once. It takes values by COBOL name: a number, text for a `PIC X`, an array for a table. It remembers them,
+and sets `SCREEN-W` and `SCREEN-H` itself. `edit` also takes a list of passes:
+
+```js
+stage.edit([
+  { name: 'SKY', pixel: sky, to: 'PLATE', scale: 0.5 },                             // draws a picture called PLATE
+  { name: 'DUST', vertex: dust, pixel: speck, to: 'PLATE', mode: 'points', count: 5000, blend: 'over' },
+  { name: 'PRINT', pixel: print },                                                  // reads 01 PLATE, draws the screen
+]);
+stage.frame(values, { only: ['SKY', 'PRINT'] });
+```
+
+| | |
+|---|---|
+| `to`, `scale` | the picture to draw, and its size next to the canvas. A `LINKAGE` table of that name (rows, columns, up to four `COMP-1` fields) reads it at any pixel. The first pass to a picture clears it |
+| `mode`, `count`, `instances` | `triangles`, `strip`, `points` or `lines`, how many vertices and how many times |
+| `blend` | `none`, `add` or `over`. The fourth field of the colour is its alpha |
+| `stage.turn(name, value)` | set a dial without touching the source |
+| `withDial(source, dial, value)` | from `cobgl.js`: the source with that `VALUE` changed. `edit` then has no shader to compile |
+| `stage.reset()` | every `VALUE` back where it was, as `CANCEL` does |
+| `stage.size`, `stage.scale`, `stage.read(name)` | a fixed size in pixels, fewer pixels for a slow GPU, and the numbers in a picture |
+
+An 88 with `THRU` under an item gives its dial a range, for a slider:
+
+```cobol
+       01 SPEED                COMP-1 VALUE 1.2.
+          88 SPEED-RANGE       VALUE 0 THRU 8.
+```
+
+`src/sound.js` turns a Web Audio node into the values of `BASS`, `MID`, `TREBLE`, `LOUDNESS`, `BEAT` and the tables `SPECTRUM` and `WAVE`:
+`const ear = listen(node)`, then `stage.frame({ CLOCK, ...ear.read() })`.
+
 ## What COBOL means on a GPU
 
 | COBOL | GPU |
 |---|---|
 | `LOCAL-STORAGE` | a pixel's own variables, fresh on every CALL |
-| `WORKING-STORAGE` | constants. It outlives a CALL, and a pixel has no previous CALL, so writing to it is an error |
+| `WORKING-STORAGE` | each pixel's own, and still there on the next CALL, a frame later: up to 28 four-byte items. If nothing writes to an item, it's a constant or a dial. Without `memory`, writing to it is an error |
+| `PROGRAM-ID. X IS INITIAL` | `WORKING-STORAGE` starts from its `VALUE`s every time |
+| `01 X IS EXTERNAL` | one record for each pixel that every program in the frame shares |
 | `LINKAGE`, an 01 with `OCCURS` | a texture: the last subscript is x, the others make y, and up to four fields are the channels |
+| `LINKAGE`, `01 LAST-FRAME` with `OCCURS` | the picture before this one, on the stage |
+| `LINKAGE`, an 01 with `PIC X` | text and numbers from the page, up to 2,048 bytes |
 | `LINKAGE`, `01 PIXEL` | the fragment coordinate |
-| `LINKAGE`, `01 VERTEX` | the vertex number, which makes it a vertex program |
+| `LINKAGE`, `01 VERTEX` | the vertex number, and the instance number after it, which makes it a vertex program |
 | `LINKAGE`, an 01 the program writes to | the output colour, or the position |
+| More 01s that a vertex program writes to | go on to the pixel program, which reads an 01 of the same name. `01 POINT-SIZE` is the size of a point, and in the pixel program `01 POINT-AT` is the place in it |
 | `LINKAGE`, everything else | uniforms |
 | `PERFORM` | a function call. Paragraphs nobody performs are dropped |
+| `CALL "NAME" USING` | another COBOL program, linked into the shader. `BY REFERENCE` works on the caller's own storage |
 
 It reads `COMP-1`, `COMP-2` (both are single precision on a GPU), `PIC S9(n)`, groups, `OCCURS`, levels 78
 and 88, `COPY ... REPLACING`, `COMPUTE`, `MOVE`, `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE`, `CORRESPONDING`,
 `IF` with abbreviated conditions, `EVALUATE`, `PERFORM` in all its forms except `THRU`, `SET`, `INITIALIZE`
 and most numeric intrinsic functions.
 
-On a GPU it doesn't do text, fixed-point decimals, files, `REDEFINES`, `GO TO` or recursion. Anything outside the
+It also reads `PIC X`, `REDEFINES`, `NAME(start:length)`, `FUNCTION ORD` and `LENGTH`, and `DISPLAY`, `COMP`, `COMP-3` and `COMP-5` numbers of up
+to nine digits. A record that has text or a `REDEFINES` in it is laid out byte for byte as GnuCOBOL lays it out.
+
+`DRAW-TEXT` comes with cobgl. `CALL "DRAW-TEXT" USING text SPOT INK` says whether there is ink at a place in a line of text:
+`SPOT` is two `COMP-1` items, how many characters from the left and how far up the line from 0 to 1, and `INK` comes back 1 or 0.
+Text in `PIC X ANY LENGTH` is as long as what the caller passes.
+
+On a GPU it doesn't do fixed-point decimals (`V`), files, `GO TO` or recursion. Anything outside the
 subset is an error with a line number, never silently wrong code.
 
 ## The C target
@@ -106,9 +168,10 @@ whose answers match GnuCOBOL's byte for byte.
 
 ## How do we know it's right?
 
-GnuCOBOL says so. [`test/language.cob`](test/language.cob) uses everything in the list above, and the answers
-have to match GnuCOBOL's. That compares the JavaScript back end, which shares everything but the last step
-with the GLSL one. The GLSL goes through Khronos's validator.
+GnuCOBOL says so. [`test/language.cob`](test/language.cob), [`test/bytes.cob`](test/bytes.cob) and [`test/calls.cob`](test/calls.cob)
+use what is listed above, and the answers have to match GnuCOBOL's. That compares the JavaScript back end, which shares everything
+but the last step with the GLSL one. Then Chrome's WebGL 2 runs the same three programs as shaders, and the answers have to match
+again. The GLSL also goes through Khronos's validator.
 
 The C target is held to GnuCOBOL twice: [`test/text.cob`](test/text.cob) has to print what GnuCOBOL prints,
 and `language.cob`, compiled to C, is called from GnuCOBOL's own driver and has to give GnuCOBOL's answers.
@@ -117,5 +180,5 @@ The pictures are checked too, over at [iladin.github.io](https://github.com/ilad
 GnuCOBOL draws the same frames on a CPU, one CALL per pixel, and the page compares them with your GPU's.
 
 ```sh
-npm test        # wants gnucobol3, a C compiler and glslang-tools; skips what it can't find
+npm test        # wants gnucobol3, a C compiler, glslang-tools and playwright; skips what it can't find
 ```

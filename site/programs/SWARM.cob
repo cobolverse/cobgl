@@ -10,7 +10,7 @@
           88 TWIST-RANGE       VALUE 0 THRU 12.
        01 RADIUS               COMP-1 VALUE 1.
           88 RADIUS-RANGE      VALUE 0.2 THRU 2.
-       01 LETTER-SIZE          COMP-1 VALUE 44.
+       01 LETTER-SIZE          COMP-1 VALUE 32.
           88 LETTER-SIZE-RANGE VALUE 4 THRU 90.
        01 TURNING              COMP-1 VALUE 0.25.
           88 TURNING-RANGE     VALUE -2 THRU 2.
@@ -22,6 +22,7 @@
        01 Y                    COMP-1.
        01 Z                    COMP-1.
        01 FAR                  COMP-1.
+       01 SHADE                COMP-1.
        LINKAGE SECTION.
        01 FRAME.
           05 SCREEN-W          COMP-1.
@@ -65,8 +66,9 @@
            COMPUTE POINT-SIZE = LETTER-SIZE / FAR * SCREEN-H / 400
            MOVE WORD-TO-FLY(FUNCTION MOD(VERTEX-NO, 8) + 1:1)
              TO CHAD-LETTER
-           COMPUTE TINT-R = (0.60 + 0.4 * FUNCTION SIN(TUBE)) * 2 / FAR
-           COMPUTE TINT-G = (0.45 + 0.3 * FUNCTION SIN(RING * 2))
-                          * 2 / FAR
-           COMPUTE TINT-B = (0.55 - 0.4 * FUNCTION SIN(TUBE)) * 2 / FAR
+           COMPUTE SHADE = 5 / FAR ** 2
+           COMPUTE TINT-R = SHADE * (0.60 + 0.4 * FUNCTION SIN(TUBE))
+           COMPUTE TINT-G = SHADE * (0.45 + 0.3
+                          * FUNCTION SIN(RING * 2))
+           COMPUTE TINT-B = SHADE * (0.55 - 0.4 * FUNCTION SIN(TUBE))
            GOBACK.

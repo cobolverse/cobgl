@@ -146,7 +146,7 @@ for (const [what, source, body, message] of [
 ]) test(`CALL refuses ${what}`, () => assert.throws(() => compile(pixel({ body: '    MOVE 1 TO R\n' + body }), { programs: { SUBPROGRAM: source } }), e => e instanceof CobolError && message.test(e.message) && e.line > 0));
 
 refused('a float of eight bytes among text', { local: '01 G.\n   05 S PIC X.\n   05 D COMP-2.', body: '    MOVE D TO R' }, /use COMP-1/);
-refused('writing to text the page sets', { link: '01 LYRIC PIC X(4).', body: '    MOVE 1 TO R\n    MOVE "A" TO LYRIC' }, /set by the page/);
+refused('writing to text the page sets', { link: '01 LYRIC PIC X(4).', body: '    MOVE 1 TO R\n    MOVE "A" TO LYRIC' }, /LYRIC holds text, so it can't be the colour/);
 refused('EXTERNAL without a page that keeps it', { ws: '01 G IS EXTERNAL.\n   05 H COMP-1.', body: '    MOVE H TO R' }, /memory: true/);
 
 test('withDial changes one VALUE and stays inside column 72', () => {
@@ -160,7 +160,7 @@ test('withDial changes one VALUE and stays inside column 72', () => {
 });
 
 test('pack fills a record as COBOL lays it out', () => {
-  const [record] = compile(pixel({ link: '01 G.\n   05 S PIC X(3).\n   05 N PIC S9(3) COMP-3.\n   05 T PIC X(2) OCCURS 2 TIMES.', body: '    COMPUTE R = N + FUNCTION ORD(S(1:1)) + FUNCTION ORD(T(1)(1:1))' })).linkage.filter(r => r.name === 'G');
+  const [record] = compile(pixel({ link: '01 G.\n   05 S PIC X(3).\n   05 N PIC S9(3) COMP-3.\n   05 T PIC X(2) OCCURS 2 TIMES.', body: '    COMPUTE R = N + FUNCTION ORD(S(1:1))\n              + FUNCTION ORD(T(1)(1:1))' })).linkage.filter(r => r.name === 'G');
   assert.deepEqual([...pack(record, { S: 'A', N: -42, T: ['B', 'CD'] })], [65, 32, 32, 0x04, 0x2d, 66, 32, 67, 68, 0, 0, 0]);
 });
 
@@ -169,7 +169,7 @@ test('measure hears bass, and a beat only when it jumps', () => {
   assert.equal(at(0, 20).BEAT, 0); assert.equal(at(0.02, 20).BEAT, 0);
   const hit = at(0.04, 240);
   assert.equal(hit.BEAT, 1); assert.ok(hit.BASS > 0.9 && hit.TREBLE === 0); assert.ok(hit.SPECTRUM[0] > hit.SPECTRUM[63]);
-  assert.ok(at(0.3, 240).BEAT < 0.5);
+  assert.ok(at(0.2, 240).BEAT < 0.5);
 });
 
 test('the command line', () => {
@@ -178,6 +178,8 @@ test('the command line', () => {
   assert.match(run(eg('PLASMA.cob')).stdout, /^#version 300 es/);
   const ok = run('--check', eg('PLASMA.cob'), eg('TRIANGLE.cob'));
   assert.equal(ok.status, 0); assert.equal(ok.stdout, ''); assert.match(ok.stderr, /TRIANGLE, \d+ lines/);
+  const lib = ['-I', new URL('programs', import.meta.url).pathname], calls = new URL('calls.cob', import.meta.url).pathname;
+  assert.equal(run('-t', 'js', ...lib, calls).status, 0); assert.equal(run('-t', 'js', calls).status, 1);
   const bad = run(new URL('driver.cob', import.meta.url).pathname);
   assert.equal(bad.status, 1); assert.match(bad.stderr, /driver\.cob:\d+: /);
   assert.equal(run().status, 2); assert.equal(run('nowhere.cob').status, 2);

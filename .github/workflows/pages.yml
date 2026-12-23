@@ -27,6 +27,8 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund playwright-core@1
           node site/check.mjs _site
+      - name: Run the test programs and the stage on WebGL 2
+        run: GPU=1 node --test test/gpu.test.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
