@@ -74,7 +74,8 @@
                    - 2.1 * FUNCTION SIN(DZ * 3.3 + DX * 0.7 + T))
            COMPUTE F3 = 0.5 + 0.5 * FUNCTION SIN(DZ * 5.3 + T * 0.5
                    + 1.3 * FUNCTION SIN(DX * 4.1 - DY * 2.9))
-           COMPUTE W = (F1 * F2) ** 2.2 + 0.45 * (F2 * F3) ** 3
+           COMPUTE W = FUNCTION MAX(0.000001, F1 * F2) ** 2.2
+                     + 0.45 * (F2 * F3) ** 3
       *    The disc of the cobolverse glows faintly along its plane.
            COMPUTE BAND = FUNCTION EXP(-(DY * 4.5) ** 2)
            COMPUTE OUT-R = 0.004 + GAS * (W * (0.35 + MOOD-R * 0.9)

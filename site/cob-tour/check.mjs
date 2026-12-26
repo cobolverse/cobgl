@@ -27,6 +27,13 @@ await check(process.argv[2] || '_site', async (page, name, assert) => {
   assert.equal(await page.locator('#sorry').isHidden(), true, await page.locator('#sorry').textContent());
   assert.ok(await page.evaluate(() => window.__tour.stage !== null), 'the stage started');
   await page.waitForTimeout(2500);
+  // What is in each picture: the largest number, and any that aren't numbers.
+  console.log(`  ${name}: pictures`, JSON.stringify(await page.evaluate(() => Object.fromEntries(['SKY', 'PLATE', 'HALO', 'SCREEN'].map((n) => {
+    const px = window.__tour.stage.read(n);
+    let nan = 0, inf = 0, max = 0, sum = 0;
+    for (const v of px) { if (Number.isNaN(v)) nan++; else if (!Number.isFinite(v)) inf++; else { max = Math.max(max, v); sum += v; } }
+    return [n, { nan, inf, max: +max.toFixed(2), mean: +(sum / px.length).toFixed(4) }];
+  })))));
   const open = await light(page);
   console.log(`  ${name}: opening light mean ${open.mean.toFixed(4)}, ${open.bright} bright pixels`);
   assert.ok(open.mean > 0.004, 'the opening view is not black');
@@ -58,7 +65,7 @@ await check(process.argv[2] || '_site', async (page, name, assert) => {
   await shot(page, `${name}-home`);
 
   // A deep link lands on its project.
-  await page.goto(root + 'cob-tour/#cobls');
+  await page.goto(root + 'cob-tour/?again=1#cobls');
   await frames(page, 10);
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('#name').textContent(), 'cobls');
