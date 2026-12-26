@@ -63,7 +63,7 @@ test('a MOVE of one whole texel reads it once', () => {
   assert.equal(r.code.match(/texelFetch/g).length, 1);
   assert.match(r.code, /vec4 texel_1 = texelFetch\(tex_PICTURE_IN, ivec2\(2 - 1, \(I \+ 1\) - 1\), 0\); T_R = texel_1\.r; T_G = texel_1\.g;/); valid(r.code);
   // A texel to a group laid out another way is still an error.
-  assert.throws(() => compile(pixel({ link: TABLE, local: '01 TWO.\n   05 T-R COMP-1.', body: '    MOVE SPOT-X(1, 2) TO TWO' })), /laid out differently/);
+  assert.throws(() => compile(pixel({ link: TABLE, local: '01 TWO.\n   05 T-R COMP-1.', body: '    MOVE SPOT-X(1, 2) TO TWO\n    MOVE T-R TO R' })), /laid out differently/);
 });
 
 test('a table in LINKAGE is a texture, and its fields are channels', () => {
