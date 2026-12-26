@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>cob-tour · a flight through the cobolverse</title>
+<meta name="description" content="A guided flight through every public cobolverse project: compilers, tools, tests, games and pages, all drawn by COBOL on your graphics card.">
+<meta name="theme-color" content="#04050b">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%2304050b'/><circle cx='8' cy='8' r='2.2' fill='%23fff'/><path d='M8 1v14M1 8h14' stroke='%23ffb36b' stroke-width='.8'/></svg>">
+<link rel="preload" href="../fonts/unbounded-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="tour.css">
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<div id="tags" aria-label="Projects in view"></div>
+
+<header id="brand">
+  <a href="./" class="mark" aria-label="cob-tour, back to the start">cob<span>·</span>tour</a>
+  <span class="by">drawn by COBOL, compiled by <a href="../">cobgl</a></span>
+</header>
+
+<nav id="tools" aria-label="Tour controls">
+  <button id="pilot" type="button" aria-pressed="false" title="Fly from stop to stop by itself (P)"><span class="icon" aria-hidden="true"></span><span class="word">Autopilot</span></button>
+  <button id="chart-open" type="button" title="Every stop on one page (M)">Chart</button>
+  <button id="code-open" type="button" title="The COBOL drawing this (C)">COBOL</button>
+</nav>
+
+<section id="intro" aria-labelledby="intro-title">
+  <p class="kicker">cob-tour</p>
+  <h1 id="intro-title">The cobolverse</h1>
+  <p class="lede"><span data-count>Fifty</span> projects that take COBOL, a language from 1959, places it has never been. This is a guided flight past every one of them.</p>
+  <p class="lede small">Everything you see is drawn by COBOL programs running on your graphics card. Even the flight plan is COBOL.</p>
+  <div class="go">
+    <button id="begin" type="button" class="primary">Begin the tour</button>
+    <button id="intro-chart" type="button">See the chart</button>
+  </div>
+  <p class="keys"><kbd>←</kbd> <kbd>→</kbd> to fly &nbsp;·&nbsp; drag to look around &nbsp;·&nbsp; scroll to zoom</p>
+</section>
+
+<article id="card" aria-live="polite" hidden>
+  <p class="where"><span class="dot" aria-hidden="true"></span><span id="where"></span></p>
+  <h2 id="name"></h2>
+  <p id="tag" class="tag"></p>
+  <p id="text" class="text"></p>
+  <p id="links" class="links"></p>
+  <footer>
+    <button id="prev" type="button" aria-label="Previous stop">←</button>
+    <span id="count" class="count"></span>
+    <button id="next" type="button" aria-label="Next stop" class="primary">→</button>
+  </footer>
+</article>
+
+<ol id="rail" aria-label="The parts of the tour"></ol>
+
+<section id="chart" class="sheet" aria-labelledby="chart-title" hidden>
+  <div class="sheet-in">
+    <header><h2 id="chart-title">The chart</h2><button type="button" class="shut" data-shut aria-label="Close the chart">×</button></header>
+    <p class="sub">Every stop on the tour. Pick one to fly straight there.</p>
+    <div id="chart-groups" class="groups"></div>
+  </div>
+</section>
+
+<section id="code" class="sheet side" aria-labelledby="code-title" hidden>
+  <div class="sheet-in">
+    <header><h2 id="code-title">The COBOL</h2><button type="button" class="shut" data-shut aria-label="Close the COBOL">×</button></header>
+    <p class="sub" id="code-said">Ten programs draw the sky on your graphics card, and three more place the stars and fly you through them.</p>
+    <div id="code-pick" class="pick" role="tablist"></div>
+    <div id="code-dials" class="dials"></div>
+    <pre id="code-text" tabindex="0"></pre>
+  </div>
+</section>
+
+<p id="sorry" hidden></p>
+<noscript><p class="noscript">The tour needs JavaScript: COBOL is compiled in the page. The projects are all at <a href="https://github.com/cobolverse">github.com/cobolverse</a>.</p></noscript>
+<script type="module" src="tour.js"></script>
+</body>
+</html>
