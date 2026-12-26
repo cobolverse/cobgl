@@ -332,6 +332,6 @@ test('direct: the screen\'s passes draw straight on the canvas, unless something
     return out;
   }, [pixel({ link: '01 LEVEL COMP-1.', body: '    MOVE LEVEL TO R' }), pixel({ link: '01 LAST-FRAME.\n   05 LAST-ROW OCCURS 2 TIMES.\n      10 LAST-DOT OCCURS 2 TIMES.\n         15 LAST-R COMP-1.', body: '    COMPUTE R = LAST-R(1, 1) + 1' })]);
   assert.equal(got[0], true);
-  assert.equal(got[1], Math.round(0.4 * 255) / 255);
+  assert.equal(got[1], Math.fround(Math.round(0.4 * 255) / 255));
   assert.equal(got[2], false);
 });
