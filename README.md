@@ -95,6 +95,8 @@ stage.frame(values, { only: ['SKY', 'PRINT'] });
 | `to`, `scale` | the picture to draw, and its size next to the canvas. A `LINKAGE` table of that name (rows, columns, up to four `COMP-1` fields) reads it at any pixel. The first pass to a picture clears it |
 | `mode`, `count`, `instances` | `triangles`, `strip`, `points` or `lines`, how many vertices and how many times |
 | `blend` | `none`, `add` or `over`. The fourth field of the colour is its alpha |
+| `depth`, `cull` | `depth: true` gives the picture a depth buffer that every pass with `depth` shares, so the nearest triangle wins whatever the order; `'test'` reads it without writing. The third field of the position is its depth and the fourth its `w`. `cull` is `none`, `back` or `front` (a triangle is front when its corners go anticlockwise) |
+| `stage.hold(values)` | tables that won't change, such as a model and its textures: they go to the GPU once, and again only when a different array is held under that name |
 | `stage.turn(name, value)` | set a dial without touching the source |
 | `withDial(source, dial, value)` | from `cobgl.js`: the source with that `VALUE` changed. `edit` then has no shader to compile |
 | `stage.reset()` | every `VALUE` back where it was, as `CANCEL` does |
