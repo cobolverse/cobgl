@@ -36,10 +36,10 @@
           05 OUT-A             COMP-1.
        PROCEDURE DIVISION USING EYE STRAND STRAND-HUE COLOR-OUT.
        MAIN-LINE.
-           COMPUTE ACROSS = FUNCTION EXP(-STRAND-SIDE ** 2 * 3.2)
+           COMPUTE ACROSS = FUNCTION EXP(0 - STRAND-SIDE ** 2 * 3.2)
            COMPUTE F = FUNCTION FRACTION-PART(STRAND-T * 1.3
                      - CLOCK * PULSE-SPEED + STRAND-PHASE + 8)
-           COMPUTE PULSE = FUNCTION EXP(-((F - 0.5) * 9) ** 2)
+           COMPUTE PULSE = FUNCTION EXP(0 - ((F - 0.5) * 9) ** 2)
            COMPUTE ENDS = FUNCTION MIN(1, STRAND-T * 14)
                         * FUNCTION MIN(1, (1 - STRAND-T) * 14)
            COMPUTE K = ACROSS * ENDS * LANE-SHINE * STRAND-HEAT

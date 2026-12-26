@@ -18,7 +18,7 @@
        01 DY                   COMP-1.
        01 DZ                   COMP-1.
        01 T                    COMP-1.
-       01 L                    COMP-1.
+       01 LEN                  COMP-1.
        01 F1                   COMP-1.
        01 F2                   COMP-1.
        01 F3                   COMP-1.
@@ -60,10 +60,10 @@
            COMPUTE DZ = DZ * FUNCTION COS(EYE-YAW)
                       - DX * FUNCTION SIN(EYE-YAW)
            MOVE T TO DX
-           COMPUTE L = FUNCTION SQRT(DX * DX + DY * DY + DZ * DZ)
-           COMPUTE DX = DX / L
-           COMPUTE DY = DY / L
-           COMPUTE DZ = DZ / L.
+           COMPUTE LEN = FUNCTION SQRT(DX * DX + DY * DY + DZ * DZ)
+           COMPUTE DX = DX / LEN
+           COMPUTE DY = DY / LEN
+           COMPUTE DZ = DZ / LEN.
 
        THE-GAS.
       *    Three slow waves folded into each other look like gas.
@@ -77,7 +77,7 @@
            COMPUTE W = FUNCTION MAX(0.000001, F1 * F2) ** 2.2
                      + 0.45 * (F2 * F3) ** 3
       *    The disc of the cobolverse glows faintly along its plane.
-           COMPUTE BAND = FUNCTION EXP(-(DY * 4.5) ** 2)
+           COMPUTE BAND = FUNCTION EXP(0 - (DY * 4.5) ** 2)
            COMPUTE OUT-R = 0.004 + GAS * (W * (0.35 + MOOD-R * 0.9)
                          + BAND * 0.10) + 0.010 * F3
            COMPUTE OUT-G = 0.006 + GAS * (W * (0.20 + MOOD-G * 0.8)

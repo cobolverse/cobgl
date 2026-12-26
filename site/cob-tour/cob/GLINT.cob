@@ -71,12 +71,13 @@
            MOVE 0 TO RING
            IF MARK-FOCUS > 0
                COMPUTE R0 = 0.42 + 0.025 * FUNCTION SIN(CLOCK * 2.2)
-               COMPUTE RING = FUNCTION EXP(-((D - R0) * 42) ** 2) * 1.1
+               COMPUTE RING = FUNCTION EXP(0 - ((D - R0) * 42) ** 2)
+                            * 1.1
       *        Gaps where the rays cross the ring.
                IF FUNCTION MIN(AX, AY) < 0.06
                    COMPUTE RING = RING * 0.15
                END-IF
-               COMPUTE RING = RING + FUNCTION EXP(-((D - R0 - 0.11)
+               COMPUTE RING = RING + FUNCTION EXP(0 - ((D - R0 - 0.11)
                             * 60) ** 2) * 0.35
            END-IF
            IF MARK-SOON > 0
@@ -85,12 +86,12 @@
                    COMPUTE A = 3.14159 - A
                END-IF
                IF FUNCTION SIN(A * 10 + CLOCK * 0.8) > 0.2
-                   COMPUTE RING = RING + FUNCTION EXP(-((D - 0.3)
+                   COMPUTE RING = RING + FUNCTION EXP(0 - ((D - 0.3)
                                 * 50) ** 2) * 0.9
                END-IF
            END-IF
            IF MARK-HOVER > 0
-               COMPUTE RING = RING + FUNCTION EXP(-((D - 0.34)
+               COMPUTE RING = RING + FUNCTION EXP(0 - ((D - 0.34)
                             * 30) ** 2) * 0.5
            END-IF
            COMPUTE OUT-R = (HUE-R * (GLOW + RAY + RING) + CORE)
