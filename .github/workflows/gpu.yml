@@ -1,0 +1,20 @@
+name: gpu
+# The GLSL in a real WebGL 2: Chrome on its software GPU (SwiftShader), as the
+# runners have no graphics card. test/gpu.test.mjs skips itself without Chrome,
+# so this job is where it runs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  gpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save --no-audit --no-fund playwright-core@1
+      - run: GPU=1 node --test test/gpu.test.mjs

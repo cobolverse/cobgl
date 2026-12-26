@@ -290,3 +290,36 @@ test('a MOVE of a whole texel gives the same numbers as its fields one at a time
     body: '    MOVE LEVEL(2) TO TEXEL-IN\n    COMPUTE R = T-A * 1000 + T-B * 100 + T-C * 10 + T-D' }));
   assert.equal(got, 5678);
 });
+
+test('a held table of bytes over 255 is kept as bytes, and reads back the same numbers', { skip }, async () => {
+  const got = await page.evaluate(src => {
+    const s = stage(1, 1), out = []; must(s.edit(src));
+    for (const v of [[0, 37 / 255], [0, 1], [0, 0.3]]) { s.hold({ LEVELS: Float32Array.from(v) }); s.frame(); out.push(red(s)[0]); }
+    return out;
+  }, pixel({ link: '01 LEVELS.\n   05 LEVEL COMP-1 OCCURS 2 TIMES.', body: '    COMPUTE R = LEVEL(2) * 1000' }));
+  assert.deepEqual(got, [Math.fround(Math.fround(37 / 255) * 1000), 1000, Math.fround(Math.fround(0.3) * 1000)]);
+});
+
+test('indices: VERTEX-NO is each number in the list, from first, for count', { skip }, async () => {
+  const got = await page.evaluate(([v, p]) => {
+    const s = stage(2, 2), out = [];
+    // Corners 0, 1, 2 make the far triangle (layer 1) and 3, 4, 5 the near one (layer 2), as LAYERS has them.
+    must(s.edit([{ vertex: v, pixel: p, indices: Uint32Array.of(3, 4, 5, 0, 1, 2) }])); s.frame(); out.push(red(s)[0]);
+    must(s.edit([{ vertex: v, pixel: p, indices: Uint32Array.of(3, 4, 5, 0, 1, 2), depth: true }])); s.frame(); out.push(red(s)[0]);
+    must(s.edit([{ vertex: v, pixel: p, indices: [0, 1, 2, 3, 4, 5, 0, 1, 2], first: 3, count: 3 }])); s.frame(); out.push(red(s)[0]);
+    return [out, s.edit([{ pixel: p, indices: [0, 1, 2] }]).error.message];
+  }, [LAYERS, pixel({ link: '01 LAYER.\n   05 LAYER-NO COMP-1.', body: '    MOVE LAYER-NO TO R' })]);
+  assert.deepEqual(got[0], [1, 2, 2]);
+  assert.match(got[1], /needs a vertex program/);
+});
+
+test('a pass reads its own values before the frame\'s: tables and numbers', { skip }, async () => {
+  const got = await page.evaluate(src => {
+    const s = stage(1, 1);
+    const a = Float32Array.of(2), b = Float32Array.of(30);
+    must(s.edit([{ name: 'A', pixel: src, values: { LEVELS: a, BOOST: 100 } }, { name: 'B', pixel: src, blend: 'add', values: { LEVELS: b } }]));
+    s.hold({ LEVELS: Float32Array.of(5) });
+    s.frame({ BOOST: 1000 }); return red(s)[0];
+  }, pixel({ link: '01 LEVELS.\n   05 LEVEL COMP-1 OCCURS 1 TIMES.\n01 BOOST COMP-1.', body: '    COMPUTE R = LEVEL(1) + BOOST' }));
+  assert.equal(got, 2 + 100 + 30 + 1000);
+});

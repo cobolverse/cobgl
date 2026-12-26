@@ -15,11 +15,23 @@ import { FULL_SCREEN, SHOW_PICTURE } from './library.js';
 const MODES = { triangles: 'TRIANGLES', strip: 'TRIANGLE_STRIP', points: 'POINTS', lines: 'LINES' };
 const CULLS = { none: null, back: 'BACK', front: 'FRONT' };
 
-export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Math.min(globalThis.devicePixelRatio ?? 1, 2), size = null, fullPrecision = false } = {}) {
+/** A table's numbers as bytes, if every one of them is a byte over 255, as a picture's colours are: then the
+ *  GPU can keep it in a quarter of the room and read back exactly the same numbers. Otherwise null. */
+export function bytesOf(value, fields = 4, texels = Math.ceil(value.length / fields)) {
+  const n = Math.min(value.length, texels * fields), out = new Uint8Array(texels * 4);
+  for (let i = 0; i < n; i++) {
+    const v = value[i], b = Math.round(v * 255);
+    if (!(b >= 0 && b <= 255) || Math.fround(b / 255) !== Math.fround(v)) return null;
+    out[fields === 4 ? i : Math.floor(i / fields) * 4 + i % fields] = b;
+  }
+  return out;
+}
+
+export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Math.min(globalThis.devicePixelRatio ?? 1, 2), size = null, fullPrecision = false, compact = true } = {}) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
   if (!gl) throw new Error('This browser has no WebGL 2, so there is no GPU to run COBOL on.');
   let passes = [], given = [], show, format, width = 0, height = 0, scale = 1, lost = false;
-  let built, pictures, externals, tables, empty;
+  let built, pictures, externals, tables, empty, elements;
   const turned = new Map();           // dials set by hand
   const held = new WeakSet();         // tables the page promised not to change, sent to the GPU once
   const kept = {};                    // the last value of everything the page gave
@@ -30,7 +42,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
     if (fullPrecision && !float) throw new Error('This GPU can\'t draw to 32-bit pictures.');
     gl.getExtension('EXT_float_blend');
     format = fullPrecision ? [gl.RGBA32F, gl.RGBA, gl.FLOAT] : half ? [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT] : [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE];
-    built = new Map(); pictures = new Map(); externals = new Map(); tables = new Map();
+    built = new Map(); pictures = new Map(); externals = new Map(); tables = new Map(); elements = new WeakMap();
     empty = { float: texture([gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE], 1, 1), int: texture([gl.RGBA32I, gl.RGBA_INTEGER, gl.INT], 1, 1) };
     gl.bindVertexArray(gl.createVertexArray());
     gl.disable(gl.DITHER);
@@ -69,7 +81,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   }
 
   /** Put new programs on the stage. `list` is the source of one pixel program, or passes:
-   *  { name, pixel, vertex, count, instances, mode, blend, depth, cull, to, scale, file, vertexFile }. Passes to the same
+   *  { name, pixel, vertex, count, instances, mode, blend, depth, cull, to, scale, file, vertexFile, indices, first, values }. Passes to the same
    *  picture draw on top of each other. If one is wrong, all of them stay as they were. */
   function edit(list) {
     list = (Array.isArray(list) ? list : [list]).map(p => typeof p === 'string' ? { pixel: p } : p);
@@ -85,6 +97,8 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
         if (pass.mode && !(pass.mode in MODES)) throw new Error(`There is no mode called ${pass.mode}. Use ${Object.keys(MODES).join(', ')}.`);
         if (pass.cull && !(pass.cull in CULLS)) throw new Error(`There is no cull called ${pass.cull}. Use ${Object.keys(CULLS).join(', ')}.`);
         if (pass.depth !== undefined && ![true, false, 'test'].includes(pass.depth)) throw new Error(`depth is true, false or 'test', not ${pass.depth}.`);
+        if (pass.indices !== undefined && !(pass.indices?.length >= 0)) throw new Error('indices is a list of vertex numbers.');
+        if (pass.indices && !pass.vertex) throw new Error('A pass with indices needs a vertex program.');
         if (pixel.state && pass.vertex) throw new Error(`${pixel.program} keeps WORKING-STORAGE for every pixel, so it has to draw them all. Give that pass no vertex program.`);
         const outs = 1 + (pixel.state?.locations.length ?? 0) + pixel.externals.reduce((n, e) => n + e.locations.length, 0);
         if (outs > Math.min(gl.getParameter(gl.MAX_DRAW_BUFFERS), gl.getParameter(gl.MAX_COLOR_ATTACHMENTS))) throw new Error(`${pixel.program} keeps ${(outs - 1) * 4} words for each pixel, more than this GPU has room for.`);
@@ -98,6 +112,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
     for (const p of passes) if (p.memory && !next.some(n => n.memory === p.memory)) drop(p.memory);
     for (const p of passes) if (p.buffer) gl.deleteFramebuffer(p.buffer);
     passes = next; given = list;
+    sweep();
     const used = new Set([show, ...passes.map(p => p.program)]);
     const compiled = built.size - before;
     if (built.size > 24) for (const [k, b] of built) if (!used.has(b)) { gl.deleteProgram(b.p); built.delete(k); }
@@ -135,24 +150,48 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   }
 
   /* ---- what the page gives */
+  // A held array has a texture of its own, so that passes can each read a different one under the same name.
+  // A held table of bytes over 255, such as a picture's colours, is kept as bytes: a quarter of the memory
+  // for the GPU to read, and the same numbers when it reads them.
   function table(record, sampler, value) {
     const dims = record.fields[0].dims, k = record.fields.length, w = dims.at(-1), h = dims.slice(0, -1).reduce((a, b) => a * b, 1);
-    let t = tables.get(record.name);
-    if (t && (t.w !== w || t.h !== h || t.int !== sampler.int)) { gl.deleteTexture(t.texture); t = null; }
+    const keep = held.has(value), key = keep ? value : record.name;
+    let t = tables.get(key);
+    if (t && t.from === value && keep) return t.texture;
+    const small = keep && compact && !sampler.int ? bytesOf(value, k, w * h) : null;
+    if (t && (t.w !== w || t.h !== h || t.int !== sampler.int || t.small !== !!small)) { gl.deleteTexture(t.texture); tables.delete(key); t = null; }
     if (!t) {
       if (Math.max(w, h) > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error(`${record.name} is ${w} by ${h}, too big for this GPU.`);
-      tables.set(record.name, t = { w, h, int: sampler.int, data: new (sampler.int ? Int32Array : Float32Array)(w * h * 4), from: null });
-      t.texture = texture(sampler.int ? words() : [gl.RGBA32F, gl.RGBA, gl.FLOAT], w, h, t.data);
+      const kind = sampler.int ? words() : small ? [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE] : [gl.RGBA32F, gl.RGBA, gl.FLOAT];
+      tables.set(key, t = { w, h, int: sampler.int, small: !!small, data: small ? null : new (sampler.int ? Int32Array : Float32Array)(w * h * 4), from: null });
+      t.texture = texture(kind, w, h, small ? null : t.data);
     }
-    if (t.from === value && held.has(value)) return t.texture;
     t.from = value;
+    gl.bindTexture(gl.TEXTURE_2D, t.texture);
+    if (small) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, small); return t.texture; }
     const n = Math.min(w * h * k, value.length);
     t.data.fill(0);
     if (k === 4) for (let i = 0; i < n; i++) t.data[i] = value[i];
     else for (let i = 0; i < n; i++) t.data[Math.floor(i / k) * 4 + i % k] = value[i];
-    gl.bindTexture(gl.TEXTURE_2D, t.texture);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, sampler.int ? gl.RGBA_INTEGER : gl.RGBA, sampler.int ? gl.INT : gl.FLOAT, t.data);
     return t.texture;
+  }
+  // Textures of held arrays that nothing reads any more.
+  function sweep() {
+    const live = new Set([...Object.values(kept), ...passes.flatMap(p => Object.values(p.values ?? {}))]);
+    for (const [k, t] of tables) if (typeof k === 'object' && !live.has(k)) { gl.deleteTexture(t.texture); tables.delete(k); }
+  }
+  // A list of vertex numbers, in a buffer the GPU keeps, made once for each array.
+  function elementsOf(list) {
+    let b = elements.get(list);
+    if (!b) {
+      b = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b);
+      const words = list instanceof Uint32Array ? list : list instanceof Int32Array ? new Uint32Array(list.buffer, list.byteOffset, list.length) : Uint32Array.from(list);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, words, gl.STATIC_DRAW);
+      elements.set(list, b);
+    }
+    return b;
   }
 
   let frames = 0;
@@ -177,7 +216,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
     if (!now.length) return;
     for (const pass of now) {
       const s = pass.scale ?? 1, w = Math.max(1, Math.round(width * s)), h = Math.max(1, Math.round(height * s)), { made: { pixel, vertex }, program: prog } = pass;
-      const target = picture(pass.target, w, h), first = !target.drawn;
+      const target = picture(pass.target, w, h), first = !target.drawn, local = pass.values;
       if (first) target.now ^= 1;
       const reads = [], attach = [target.sides[target.now][0]], turn = [];
       if (pixel.state) {
@@ -195,12 +234,12 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       for (const made of [vertex, pixel]) for (const t of made.samplers) {
         const name = t.name === 'LAST-FRAME' ? pass.target : t.name, p = pictures.get(name);
         // A pass sees its own picture as it was last frame.
-        if (p && !(name in kept)) { reads.push([t.id, p.sides[p === target ? p.now ^ 1 : p.now][0]]); continue; }
-        const record = made.linkage.find(r => r.name === t.name);
-        const value = record && (kept[t.name] ?? (record.fields.length === 1 ? kept[record.fields[0].name] : undefined));
+        if (p && !(name in kept) && !(local && name in local)) { reads.push([t.id, p.sides[p === target ? p.now ^ 1 : p.now][0]]); continue; }
+        const record = made.linkage.find(r => r.name === t.name), one = record?.fields.length === 1 ? record.fields[0].name : null;
+        const value = record && (local?.[t.name] ?? (one && local?.[one]) ?? kept[t.name] ?? (one ? kept[one] : undefined));
         if (value === undefined) { reads.push([t.id, t.int ? empty.int : empty.float]); continue; }
-        if (!uploaded.has(t.name)) uploaded.set(t.name, table(record, t, value));
-        reads.push([t.id, uploaded.get(t.name)]);
+        if (!uploaded.has(value)) uploaded.set(value, table(record, t, value));
+        reads.push([t.id, uploaded.get(value)]);
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, pass.buffer ??= gl.createFramebuffer());
       for (let i = 0; i < Math.max(attach.length, pass.attached ?? 0); i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, attach[i] ?? null, 0);
@@ -217,7 +256,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       gl.useProgram(prog.p);
       reads.forEach(([id, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(prog.at(id), i); });
       gl.activeTexture(gl.TEXTURE0);
-      const own = { ...kept, 'SCREEN-W': w, 'SCREEN-H': h };
+      const own = { ...kept, ...local, 'SCREEN-W': w, 'SCREEN-H': h };
       for (const made of [vertex, pixel]) {
         for (const u of made.uniforms) {
           if (u.type === 'bytes') {
@@ -231,8 +270,16 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       if (pixel.state) { gl.uniform1i(prog.at(pixel.state.fresh), pass.memory.fresh ? 1 : 0); pass.memory.fresh = false; }
       if (pass.blend === 'none') gl.disable(gl.BLEND);
       else { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, pass.blend === 'add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE); }
-      const mode = gl[MODES[pass.mode ?? 'triangles']], count = pass.count ?? 3;
-      if (pass.instances) gl.drawArraysInstanced(mode, 0, count, pass.instances); else gl.drawArrays(mode, 0, count);
+      const mode = gl[MODES[pass.mode ?? 'triangles']];
+      if (pass.indices) {
+        // The vertex program's VERTEX-NO is then each number in the list, and the GPU reuses a corner it has just worked out.
+        const from = pass.first ?? 0, count = pass.count ?? pass.indices.length - from;
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elementsOf(pass.indices));
+        if (pass.instances) gl.drawElementsInstanced(mode, count, gl.UNSIGNED_INT, from * 4, pass.instances); else gl.drawElements(mode, count, gl.UNSIGNED_INT, from * 4);
+      } else {
+        const count = pass.count ?? 3;
+        if (pass.instances) gl.drawArraysInstanced(mode, 0, count, pass.instances); else gl.drawArrays(mode, 0, count);
+      }
       for (const m of turn) m.now ^= 1;
       target.drawn = true;
     }
@@ -253,8 +300,9 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   return {
     gl, edit, frame,
     /** Give the stage tables that won't change, such as a model or its textures: they go to the GPU once, and
-     *  again only when the page holds a different array under that name. Until then, frame() needn't name them. */
-    hold(values) { for (const v of Object.values(values)) if (v && typeof v === 'object') held.add(v); Object.assign(kept, values); },
+     *  again only when the page holds a different array under that name. Until then, frame() needn't name them.
+     *  A pass's own `values` can be held too: each array gets a texture of its own. */
+    hold(values) { for (const v of Object.values(values)) if (v && typeof v === 'object') held.add(v); Object.assign(kept, values); sweep(); },
     /** Every dial of the programs on the stage, as compile() describes them, with the number of their pass. */
     get dials() { return dials(); },
     /** Set a dial without touching the source. Without a value, it goes back to its VALUE clause. */
