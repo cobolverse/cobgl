@@ -13,6 +13,7 @@ import { compile, pack, scaled } from './cobgl.js';
 import { FULL_SCREEN, SHOW_PICTURE } from './library.js';
 
 const MODES = { triangles: 'TRIANGLES', strip: 'TRIANGLE_STRIP', points: 'POINTS', lines: 'LINES' };
+const CULLS = { none: null, back: 'BACK', front: 'FRONT' };
 
 export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Math.min(globalThis.devicePixelRatio ?? 1, 2), size = null, fullPrecision = false } = {}) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
@@ -20,6 +21,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   let passes = [], given = [], show, format, width = 0, height = 0, scale = 1, lost = false;
   let built, pictures, externals, tables, empty;
   const turned = new Map();           // dials set by hand
+  const held = new WeakSet();         // tables the page promised not to change, sent to the GPU once
   const kept = {};                    // the last value of everything the page gave
 
   function start() {
@@ -67,7 +69,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   }
 
   /** Put new programs on the stage. `list` is the source of one pixel program, or passes:
-   *  { name, pixel, vertex, count, instances, mode, blend, to, scale, file, vertexFile }. Passes to the same
+   *  { name, pixel, vertex, count, instances, mode, blend, depth, cull, to, scale, file, vertexFile }. Passes to the same
    *  picture draw on top of each other. If one is wrong, all of them stay as they were. */
   function edit(list) {
     list = (Array.isArray(list) ? list : [list]).map(p => typeof p === 'string' ? { pixel: p } : p);
@@ -81,6 +83,8 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
         const pixel = old?.made.pixel ?? compile(pass.pixel, { ...options, file: pass.file ?? 'PROGRAM', from: vertex });
         if (!vertex.passes) throw new Error(`${vertex.program} has no 01 VERTEX in its LINKAGE SECTION, so it isn't a vertex program.`);
         if (pass.mode && !(pass.mode in MODES)) throw new Error(`There is no mode called ${pass.mode}. Use ${Object.keys(MODES).join(', ')}.`);
+        if (pass.cull && !(pass.cull in CULLS)) throw new Error(`There is no cull called ${pass.cull}. Use ${Object.keys(CULLS).join(', ')}.`);
+        if (pass.depth !== undefined && ![true, false, 'test'].includes(pass.depth)) throw new Error(`depth is true, false or 'test', not ${pass.depth}.`);
         if (pixel.state && pass.vertex) throw new Error(`${pixel.program} keeps WORKING-STORAGE for every pixel, so it has to draw them all. Give that pass no vertex program.`);
         const outs = 1 + (pixel.state?.locations.length ?? 0) + pixel.externals.reduce((n, e) => n + e.locations.length, 0);
         if (outs > Math.min(gl.getParameter(gl.MAX_DRAW_BUFFERS), gl.getParameter(gl.MAX_COLOR_ATTACHMENTS))) throw new Error(`${pixel.program} keeps ${(outs - 1) * 4} words for each pixel, more than this GPU has room for.`);
@@ -102,15 +106,24 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   const dials = () => passes.flatMap((p, pass) => [...p.made.vertex.dials.map(d => ({ ...d, pass, vertex: true })), ...p.made.pixel.dials.map(d => ({ ...d, pass }))]);
 
   /* ---- storage that outlives a frame: two of everything, one to read and one to write */
-  const drop = pair => pair.sides.flat().forEach(t => gl.deleteTexture(t));
+  const drop = pair => { pair.sides.flat().forEach(t => gl.deleteTexture(t)); if (pair.depth) gl.deleteRenderbuffer(pair.depth); };
   function pair(n, w, h, kind) {
     return { w, h, n, now: 0, sides: [0, 1].map(() => Array.from({ length: n }, () => texture(kind, w, h, null))) };
   }
   function picture(name, w, h) {
     let p = pictures.get(name);
     if (p && (p.w !== w || p.h !== h)) { drop(p); p = null; }
-    if (!p) pictures.set(name, p = { ...pair(1, w, h, format), drawn: false });
+    if (!p) pictures.set(name, p = { ...pair(1, w, h, format), drawn: false, depth: null, deep: false });
     return p;
+  }
+  // One depth buffer for each picture, made the first time a pass asks for it, and shared by every pass to that picture.
+  function depthOf(p) {
+    if (!p.depth) {
+      p.depth = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, p.depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, p.w, p.h);
+    }
+    return p.depth;
   }
   function external(e, w, h) {
     let p = externals.get(e.name);
@@ -131,6 +144,8 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       tables.set(record.name, t = { w, h, int: sampler.int, data: new (sampler.int ? Int32Array : Float32Array)(w * h * 4), from: null });
       t.texture = texture(sampler.int ? words() : [gl.RGBA32F, gl.RGBA, gl.FLOAT], w, h, t.data);
     }
+    if (t.from === value && held.has(value)) return t.texture;
+    t.from = value;
     const n = Math.min(w * h * k, value.length);
     t.data.fill(0);
     if (k === 4) for (let i = 0; i < n; i++) t.data[i] = value[i];
@@ -156,7 +171,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
     if (lost || !passes.length) return;
     Object.assign(kept, values);
     fit(); frames++;
-    for (const p of pictures.values()) p.drawn = false;
+    for (const p of pictures.values()) p.drawn = p.deep = false;
     const uploaded = new Map();
     const now = only ? passes.filter(p => only.includes(p.name)) : passes;
     if (!now.length) return;
@@ -190,9 +205,15 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       gl.bindFramebuffer(gl.FRAMEBUFFER, pass.buffer ??= gl.createFramebuffer());
       for (let i = 0; i < Math.max(attach.length, pass.attached ?? 0); i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, attach[i] ?? null, 0);
       pass.attached = attach.length;
+      const deep = !!pass.depth;
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, deep ? depthOf(target) : null);
       gl.drawBuffers(attach.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
       gl.viewport(0, 0, w, h);
       if (first) gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]);
+      if (deep && !target.deep) { gl.depthMask(true); gl.clearBufferfv(gl.DEPTH, 0, [1]); target.deep = true; }
+      if (deep) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(pass.depth !== 'test'); } else gl.disable(gl.DEPTH_TEST);
+      const cull = CULLS[pass.cull ?? 'none'];
+      if (cull) { gl.enable(gl.CULL_FACE); gl.cullFace(gl[cull]); } else gl.disable(gl.CULL_FACE);
       gl.useProgram(prog.p);
       reads.forEach(([id, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(prog.at(id), i); });
       gl.activeTexture(gl.TEXTURE0);
@@ -215,7 +236,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       for (const m of turn) m.now ^= 1;
       target.drawn = true;
     }
-    gl.disable(gl.BLEND);
+    gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(true);
     const screen = pictures.get('SCREEN') ?? pictures.get(now.at(-1).target);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
@@ -231,6 +252,9 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
 
   return {
     gl, edit, frame,
+    /** Give the stage tables that won't change, such as a model or its textures: they go to the GPU once, and
+     *  again only when the page holds a different array under that name. Until then, frame() needn't name them. */
+    hold(values) { for (const v of Object.values(values)) if (v && typeof v === 'object') held.add(v); Object.assign(kept, values); },
     /** Every dial of the programs on the stage, as compile() describes them, with the number of their pass. */
     get dials() { return dials(); },
     /** Set a dial without touching the source. Without a value, it goes back to its VALUE clause. */

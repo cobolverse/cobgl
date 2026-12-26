@@ -207,3 +207,76 @@ test('passes have names: a scene can change without compiling, and a mistake nam
   }, [pixel({ id: 'ONE', ws: '01 TICKS COMP-1 VALUE 0.', body: '    ADD 1 TO TICKS\n    MOVE TICKS TO R' }), pixel({ id: 'TWO', body: '    MOVE 50 TO R' }), pixel({ id: 'PRESS', link: PICTURE('PLATE'), body: '    MOVE PLATE-R(1, 1) TO R' })]);
   assert.deepEqual(got, [[1, 50, 50, 2], 'TWO']);
 });
+
+// Two triangles that cover the screen, the far one at depth 0.5 and the near one at -0.5. ORDER says which comes first.
+const LAYERS = card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. LAYERS.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 NEAR-FIRST COMP-1 VALUE 0.
+01 BACKWARDS COMP-1 VALUE 0.
+LOCAL-STORAGE SECTION.
+01 CORNER PIC S9(9) COMP-5.
+01 WHICH PIC S9(9) COMP-5.
+LINKAGE SECTION.
+01 VERTEX.
+   05 VERTEX-NO PIC S9(9) COMP-5.
+01 PLACE.
+   05 PLACE-X COMP-1.
+   05 PLACE-Y COMP-1.
+   05 PLACE-Z COMP-1.
+01 LAYER.
+   05 LAYER-NO COMP-1.
+PROCEDURE DIVISION USING VERTEX PLACE LAYER.
+MAIN-LINE.
+    COMPUTE CORNER = FUNCTION MOD(VERTEX-NO, 3)
+    COMPUTE WHICH = VERTEX-NO / 3
+    IF NEAR-FIRST = 1
+        COMPUTE WHICH = 1 - WHICH
+    END-IF
+    IF BACKWARDS = 1 AND CORNER > 0
+        COMPUTE CORNER = 3 - CORNER
+    END-IF
+    EVALUATE CORNER
+        WHEN 0 MOVE -1 TO PLACE-X MOVE -1 TO PLACE-Y
+        WHEN 1 MOVE 3 TO PLACE-X MOVE -1 TO PLACE-Y
+        WHEN OTHER MOVE -1 TO PLACE-X MOVE 3 TO PLACE-Y
+    END-EVALUATE
+    IF WHICH = 0
+        MOVE 0.5 TO PLACE-Z
+        MOVE 1 TO LAYER-NO
+    ELSE
+        MOVE -0.5 TO PLACE-Z
+        MOVE 2 TO LAYER-NO
+    END-IF
+    GOBACK.`);
+
+test('a pass with depth keeps the nearest triangle, whatever the order, and cull drops the ones that face away', { skip }, async () => {
+  const got = await page.evaluate(([v, p]) => {
+    const s = stage(2, 2), out = [];
+    for (const depth of [false, true]) for (const near of [0, 1]) {
+      must(s.edit([{ vertex: v, pixel: p, count: 6, depth }])); s.turn('NEAR-FIRST', near); s.frame(); out.push(red(s)[0]);
+    }
+    s.turn('NEAR-FIRST', 0);
+    for (const cull of ['none', 'back', 'front']) for (const back of [0, 1]) {
+      must(s.edit([{ vertex: v, pixel: p, count: 6, depth: true, cull }])); s.turn('BACKWARDS', back); s.frame(); out.push(red(s)[0]);
+    }
+    return [out, s.edit([{ vertex: v, pixel: p, cull: 'sideways' }]).error.message];
+  }, [LAYERS, pixel({ link: '01 LAYER.\n   05 LAYER-NO COMP-1.', body: '    MOVE LAYER-NO TO R' })]);
+  // Without depth the last triangle drawn wins; with it the near one does. A triangle that faces away is culled.
+  assert.deepEqual(got[0], [2, 1, 2, 2, 2, 2, 2, 0, 0, 2]);
+  assert.match(got[1], /no cull called sideways/);
+});
+
+test('hold() sends a table to the GPU once, and again only when it is a new array', { skip }, async () => {
+  const got = await page.evaluate(src => {
+    const s = stage(1, 1); must(s.edit(src));
+    const levels = Float32Array.of(5, 6), out = [];
+    s.hold({ LEVELS: levels }); s.frame(); out.push(red(s)[0]);
+    levels[0] = 7; s.frame(); out.push(red(s)[0]);
+    s.hold({ LEVELS: Float32Array.of(8, 9) }); s.frame(); out.push(red(s)[0]);
+    s.frame({ LEVELS: [3, 4] }); out.push(red(s)[0]);
+    return out;
+  }, pixel({ link: '01 LEVELS.\n   05 LEVEL COMP-1 OCCURS 2 TIMES.', body: '    MOVE LEVEL(1) TO R' }));
+  assert.deepEqual(got, [5, 5, 8, 3]);
+});
