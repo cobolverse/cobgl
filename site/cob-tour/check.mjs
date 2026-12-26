@@ -74,14 +74,16 @@ await check(process.argv[2] || '_site', async (page, name, assert) => {
   // The chart flies you to what you pick.
   await page.locator('#chart-open').click();
   assert.equal(await page.locator('#chart li').count(), PROJECTS.length);
+  await page.waitForTimeout(600);
   await shot(page, `${name}-chart`);
-  await page.locator('#chart').getByText('Fuzz Aquarium', { exact: true }).click();
+  await page.locator('#chart li button', { hasText: 'Fuzz Aquarium' }).click();
   await page.waitForTimeout(4000);
   assert.equal(await page.locator('#name').textContent(), 'Fuzz Aquarium');
   await shot(page, `${name}-aquarium`);
 
   // The COBOL drawer shows the source and turns a dial.
   await page.locator('#code-open').click();
+  await page.waitForTimeout(600);
   await page.locator('#code-pick').getByText('GLINT', { exact: true }).click();
   assert.match(await page.locator('#code-text').textContent(), /PROGRAM-ID\. GLINT\./);
   await page.locator('#code-dials input').first().evaluate((el) => { el.value = '1.5'; el.dispatchEvent(new Event('input', { bubbles: true })); });

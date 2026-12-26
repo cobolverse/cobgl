@@ -10,7 +10,7 @@
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        78 SEGMENTS             VALUE 28.
-       01 ARC-HEIGHT           COMP-1 VALUE 0.24.
+       01 ARC-HEIGHT           COMP-1 VALUE 0.16.
           88 ARC-HEIGHT-RANGE  VALUE 0 THRU 1.
        01 ROPE-WIDTH           COMP-1 VALUE 1.
           88 ROPE-WIDTH-RANGE  VALUE 0.2 THRU 4.
@@ -129,7 +129,7 @@
            END-IF
            COMPUTE LEN = FUNCTION SQRT(DX * DX + DY * DY) + 0.00001
       *    Wider when near, never thinner than a couple of pixels.
-           COMPUTE W = FUNCTION MIN(14, FUNCTION MAX(2.2,
+           COMPUTE W = FUNCTION MIN(7, FUNCTION MAX(1.8,
                    ROPE-WIDTH * EYE-LENS * SCREEN-H * 0.07 / SEEN-Z))
            COMPUTE PLACE-X = SEEN-X - DY / LEN * SIDE * W * 2 / SCREEN-W
            COMPUTE PLACE-Y = SEEN-Y + DX / LEN * SIDE * W * 2 / SCREEN-H

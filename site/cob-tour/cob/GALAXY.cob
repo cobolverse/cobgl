@@ -68,8 +68,8 @@
            MOVE CZ TO AT-Z
            PERFORM LOOK-IN
            COMPUTE VIEW-YAW = ANGLE + 0.38
-           MOVE -0.6 TO VIEW-PITCH
-           MOVE 31 TO VIEW-DIST.
+           MOVE -0.78 TO VIEW-PITCH
+           MOVE 40 TO VIEW-DIST.
 
        ONE-PROJECT.
       *    The hub, if the cluster has one, sits in the middle; the
@@ -81,7 +81,7 @@
                MOVE 0 TO J
            ELSE
                COMPUTE J = MEMBER-M + 1 - WITH-HUB
-               COMPUTE RR = 2.7 * FUNCTION SQRT(J) + 2.6
+               COMPUTE RR = 3.3 * FUNCTION SQRT(J) + 3.2
                COMPUTE A = J * 2.39996 + GROUP-K * 1.3
                COMPUTE AT-X = CX + RR * FUNCTION COS(A)
                COMPUTE AT-Z = CZ + RR * FUNCTION SIN(A)

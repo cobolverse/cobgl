@@ -10,7 +10,7 @@
        WORKING-STORAGE SECTION.
        01 RAYS                 COMP-1 VALUE 0.55.
           88 RAYS-RANGE        VALUE 0 THRU 2.
-       01 HALO-SIZE            COMP-1 VALUE 7.
+       01 HALO-SIZE            COMP-1 VALUE 5.5.
           88 HALO-SIZE-RANGE   VALUE 2 THRU 20.
        LOCAL-STORAGE SECTION.
        01 DX                   COMP-1.
@@ -55,9 +55,9 @@
       *    Everything fades to nothing at the edge of the point, so no
       *    square ever shows.
            COMPUTE EDGE = FUNCTION MAX(0, 1 - D) ** 1.5
-           COMPUTE CORE = FUNCTION EXP(-D * D * 220) * 2.4
-                        + FUNCTION EXP(-D * D * 40) * 0.6
-           COMPUTE GLOW = FUNCTION EXP(-D * HALO-SIZE) * 0.5
+           COMPUTE CORE = FUNCTION EXP(-D * D * 160) * 2.8
+                        + FUNCTION EXP(-D * D * 24) * 0.7
+           COMPUTE GLOW = FUNCTION EXP(-D * HALO-SIZE) * 0.85
            COMPUTE RAY = (FUNCTION EXP(-AX * 70)
                        * FUNCTION EXP(-AY * 3.4)
                        + FUNCTION EXP(-AY * 70)

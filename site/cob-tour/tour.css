@@ -40,6 +40,7 @@ kbd { font: 700 12px var(--mono); padding: 1px 6px; border: 1px solid var(--glas
 .star-tag.group { font: 700 15px/1 var(--display); letter-spacing: .12em; color: var(--tag-hue); pointer-events: auto; }
 .star-tag.group small { font: 400 12px var(--body); letter-spacing: .04em; text-transform: none; color: var(--dim); }
 .star-tag.gone { visibility: hidden; }
+.star-tag.bare small { display: none; }
 
 /* ---- brand and tools */
 #brand { position: fixed; top: calc(var(--pad) + env(safe-area-inset-top)); left: var(--pad); display: flex; flex-direction: column; gap: 2px; z-index: 3; }
@@ -89,6 +90,7 @@ button.primary:hover { filter: brightness(1.08); }
 #card .where { margin: 0 0 8px; font: 700 12px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--hue); display: flex; align-items: center; gap: 9px; transition: color .6s; }
 #card .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--hue); box-shadow: 0 0 12px var(--hue); transition: background .6s, box-shadow .6s; }
 #card h2 { font: 700 clamp(24px, 3.2vw, 32px)/1.05 var(--display); margin: 0 0 8px; letter-spacing: -.005em; overflow-wrap: anywhere; }
+#card h2.long { font-size: clamp(20px, 2.4vw, 25px); }
 #card .tag { margin: 0 0 10px; font-size: 18px; font-weight: 700; color: #f6e9d9; }
 #card .text { margin: 0 0 14px; color: #c9ccd8; font-size: 16px; }
 #card .links { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; min-height: 0; }

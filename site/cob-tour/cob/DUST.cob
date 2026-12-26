@@ -2,10 +2,11 @@
        PROGRAM-ID. DUST.
       *----------------------------------------------------------------
       * A vertex program: CALLed once for every grain of the galaxy,
-      * nine thousand of them. A grain is worked out from its number
+      * sixteen thousand of them. A grain is worked out from its number
       * alone, so there is no table of them anywhere: four arms that
-      * wind out from a bright middle, and a bulge in the middle.
-      * DOT draws each grain.
+      * wind out from a bright middle, and a bulge in the middle. One
+      * grain in seven is a puff of gas instead, big and faint, and
+      * the puffs together are the glow of the arms. DOT draws them.
       *----------------------------------------------------------------
        DATA DIVISION.
        WORKING-STORAGE SECTION.
@@ -20,6 +21,8 @@
           88 GRAIN-SIZE-RANGE  VALUE 0.2 THRU 4.
        01 SHINE                COMP-1 VALUE 1.
           88 SHINE-RANGE       VALUE 0 THRU 3.
+       01 HAZE                 COMP-1 VALUE 1.
+          88 HAZE-RANGE        VALUE 0 THRU 4.
        LOCAL-STORAGE SECTION.
        01 N                    COMP-1.
        01 U1                   COMP-1.
@@ -71,19 +74,38 @@
            END-IF
            MOVE SEEN-X TO PLACE-X
            MOVE SEEN-Y TO PLACE-Y
+           IF FUNCTION MOD(VERTEX-NO, 7) = 3
+               PERFORM A-PUFF
+           ELSE
+               PERFORM A-GRAIN
+           END-IF
+           COMPUTE TINT-A = TINT-A * DAWN
+           GOBACK.
+
+       A-GRAIN.
            COMPUTE K = GRAIN-SIZE * (0.55 + U4) * EYE-LENS
                      * SCREEN-H / (SEEN-Z * 70)
            COMPUTE POINT-SIZE = FUNCTION MIN(7, FUNCTION MAX(1.5, K))
-      *    A grain smaller than a pixel is fainter, not smaller, and
-      *    one that is almost in your eye fades out of the way.
-           COMPUTE FADE = FUNCTION MIN(1, K / 1.5)
+      *    A grain smaller than a pixel is fainter, not smaller, but
+      *    only so far: far off, the arms are many grains together.
+      *    One that is almost in your eye fades out of the way.
+           COMPUTE FADE = FUNCTION MIN(1, FUNCTION MAX(0.4, K / 1.5))
                         * FUNCTION MIN(1, FUNCTION MAX(0,
                           (SEEN-Z - 1.5) / 6))
-           COMPUTE FADE = FADE * SHINE * (0.72 + 0.28
+           COMPUTE TINT-A = FADE * SHINE * (0.72 + 0.28
                         * FUNCTION SIN(CLOCK * (0.7 + U2 * 2.3)
-                        + U1 * 40))
-           COMPUTE TINT-A = FADE * DAWN
-           GOBACK.
+                        + U1 * 40)).
+
+       A-PUFF.
+           COMPUTE K = (3 + U4 * 5) * EYE-LENS * SCREEN-H / SEEN-Z
+           COMPUTE POINT-SIZE = FUNCTION MIN(160, FUNCTION MAX(3, K))
+           COMPUTE FADE = FUNCTION MIN(1, FUNCTION MAX(0,
+                          (SEEN-Z - 4) / 12))
+      *    A puff spread over a big point is fainter in each pixel.
+           COMPUTE TINT-A = HAZE * FADE * 0.05
+                        * FUNCTION MIN(1, 900 / (K * K + 1)) ** 0.5
+           COMPUTE TINT-R = TINT-R * 0.9
+           COMPUTE TINT-B = TINT-B * 1.15.
 
        DEAL-FOUR-NUMBERS.
       *    The same grain gets the same numbers every frame: steps of

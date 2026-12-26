@@ -16,7 +16,7 @@ const FILES = ['EYE.cpy', 'LOOK.cob', 'SKY.cob', 'FAR.cob', 'DUST.cob', 'DOT.cob
 const ON_PAGES = location.hostname === 'cobolverse.github.io';
 const STILL = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const params = new URLSearchParams(location.search);
-const BASE_LENS = 1.75, DUST_COUNT = 9000, FAR_COUNT = 2200, SEGMENTS = 28;
+const BASE_LENS = 1.75, DUST_COUNT = 16000, FAR_COUNT = 2200, SEGMENTS = 28;
 
 const text = Object.fromEntries(await Promise.all(FILES.map(async (f) => {
   const r = await fetch(`cob/${f}`);
@@ -71,7 +71,7 @@ function paintLanes(focus, group) {
   lanes.forEach(([a, b], i) => {
     const A = stars[a - 1], B = stars[b - 1];
     const touches = a === focus || b === focus, near = A.group === group + 1 || B.group === group + 1;
-    const heat = touches ? 1.7 : group < 0 ? 0.55 : near ? 0.75 : 0.22;
+    const heat = touches ? 1.5 : group < 0 ? 0.4 : near ? 0.38 : 0.1;
     LANE_FROM.set([A.x, A.y, A.z, (i * 0.618) % 1], i * 4);
     LANE_TO.set([B.x, B.y, B.z, 1], i * 4);
     const hue = touches ? (a === focus ? B.hue : A.hue) : A.hue;
@@ -190,13 +190,14 @@ function placeTags(view) {
     if (seen[i] && q.x > -40 && q.x < W + 40 && q.y > -20 && q.y < H + 20) {
       if (stop.kind === 'open') alpha = 0;
       else if (focus) alpha = 0;                   // the card names it
-      else if (mine) alpha = small ? 0.75 : 0.92;
+      else if (mine) alpha = small && stop.kind === 'group' ? 0 : small ? 0.75 : 0.92;
       else if (stop.kind === 'home') alpha = q.z < 60 ? 0.55 : 0;
       else alpha = q.z < 26 ? 0.5 : 0;
       if (hover === i + 1) alpha = 1;
     }
     el.style.opacity = alpha;
     el.classList.toggle('gone', alpha === 0);
+    el.classList.toggle('bare', stop.kind === 'group');
     el.tabIndex = alpha > 0 ? 0 : -1;
     if (alpha > 0) el.style.transform = `translate3d(${(q.x + Math.max(8, size * 0.16)).toFixed(1)}px, ${(q.y - 10).toFixed(1)}px, 0)`;
   });
@@ -204,7 +205,7 @@ function placeTags(view) {
     const q = lookAt(view, g.at.x, g.at.y + 4, g.at.z, W, H), el = groupTags[k];
     let alpha = 0;
     if (q.front && q.x > -60 && q.x < W + 60 && q.y > 0 && q.y < H) {
-      if (stop.kind === 'open' || stop.kind === 'home') alpha = 0.95;
+      if (stop.kind === 'home') alpha = 0.95;
       else if (stop.group !== k) alpha = q.z > 22 ? 0.8 : 0;
       else alpha = stop.kind === 'group' ? 0 : 0;
     }
@@ -285,6 +286,7 @@ function show() {
   card.classList.add('swap');
   setTimeout(() => {
     const projects = stops.filter((s) => s.kind === 'project').length;
+    $('#name').classList.toggle('long', (stop.p?.name ?? '').length > 14);
     if (stop.kind === 'group') {
       const n = PROJECTS.filter((p) => p.group === stop.group).length;
       $('#where').textContent = `Part ${stop.group + 1} of ${GROUPS.length} · ${n} projects`;
@@ -303,6 +305,7 @@ function show() {
     } else {
       $('#where').textContent = 'Home';
       $('#name').textContent = 'cobolverse.github.io';
+      $('#name').classList.add('long');
       $('#tag').textContent = 'Where it all starts';
       $('#text').textContent = `The bright middle is the cobolverse's home page, written in COBOL, with the catalog of all ${projects} projects, one docs site for the tools, and the song cobtune plays. That's the tour. Drag to look around, or pick any star.`;
       $('#links').innerHTML = `<a class="main" href="${HOME}" target="_blank" rel="noopener">The home page</a><a href="${HOME}docs/" target="_blank" rel="noopener">The docs</a><a href="${ORG}" target="_blank" rel="noopener">All the code</a>`;

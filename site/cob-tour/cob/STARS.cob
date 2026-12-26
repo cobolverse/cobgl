@@ -91,7 +91,7 @@
            END-IF
            IF N = FOCUS-NO
                MOVE 1 TO MARK-FOCUS
-               MOVE 1.5 TO HEAT
+               MOVE 1.9 TO HEAT
            END-IF
            IF N = HOVER-NO
                MOVE 1 TO MARK-HOVER
