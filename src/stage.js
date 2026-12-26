@@ -296,14 +296,14 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       }
       if (state.program !== prog) { gl.useProgram(prog.p); state.program = prog; }
       reads.forEach(([id, t], i) => { unit(i, t); uniform(prog, id, i, true); });
-      const own = { ...kept, ...local, 'SCREEN-W': w, 'SCREEN-H': h };
+      const own = n => (n === 'SCREEN-W' ? w : n === 'SCREEN-H' ? h : local && n in local ? local[n] : kept[n]);
       for (const made of [vertex, pixel]) {
         for (const u of made.uniforms) {
           if (u.type === 'bytes') {
-            const buf = pack(made.linkage.find(r => r.name === u.name), own), whole = new Int32Array(Math.ceil(u.size / 16) * 4);
+            const buf = pack(made.linkage.find(r => r.name === u.name), { ...kept, ...local, 'SCREEN-W': w, 'SCREEN-H': h }), whole = new Int32Array(Math.ceil(u.size / 16) * 4);
             whole.set(new Int32Array(buf.buffer)); gl.uniform4iv(prog.at(u.id), whole);
-          } else if (u.type === 'int') uniform(prog, u.id, scaled(own[u.name] ?? 0, u.scale ?? 0), true);
-          else uniform(prog, u.id, own[u.name] ?? 0);
+          } else if (u.type === 'int') uniform(prog, u.id, scaled(own(u.name) ?? 0, u.scale ?? 0), true);
+          else uniform(prog, u.id, own(u.name) ?? 0);
         }
         for (const d of made.dials) { const v = turned.get(d.name) ?? d.value; d.type === 'int' ? uniform(prog, d.id, scaled(v, d.scale ?? 0), true) : uniform(prog, d.id, v); }
       }
