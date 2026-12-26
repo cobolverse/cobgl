@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { compile, withDial, pack, CobolError } from '../src/cobgl.js';
+import { compile, withDial, pack, scaled, CobolError } from '../src/cobgl.js';
 import { LIBRARY } from '../src/library.js';
 import { measure } from '../src/sound.js';
 
@@ -111,6 +111,56 @@ refused('CALL, which needs the C target', { body: '    MOVE 1 TO R\n    CALL "ab
 refused('PIC N', { local: '01 S PIC N(4).' }, /PIC N\(4\) isn't supported/);
 refused('a wrong number of subscripts', { link: TABLE, body: '    MOVE RED(1) TO R' }, /needs 2 subscripts/);
 
+refused('decimals that need more than nine digits on a GPU', { local: '01 D PIC S9(7)V99 COMP-5.\n01 E PIC S9(7)V99 COMP-5.', body: '    COMPUTE D = D * E + 1\n    MOVE 1 TO R' }, /18 digits along the way, and a GPU's whole numbers hold 9/, 20);
+refused('a division inside a bigger expression with decimals', { local: '01 D PIC S9(3)V99 COMP-5.', body: '    COMPUTE D = D / 3 + 1\n    MOVE 1 TO R' }, /Divide on its own first/, 19);
+refused('decimals moved to text', { local: '01 G.\n   05 S PIC X(4).\n   05 D PIC 9(2)V99.', body: '    MOVE D TO S\n    MOVE 1 TO R' }, /D has decimals \(V\)/);
+refused('decimals in a texture', { link: '01 PICTURE-IN.\n   05 SPOT OCCURS 8 TIMES.\n      10 LEVEL PIC S9V99 COMP-5.', body: '    MOVE LEVEL(1) TO R' }, /LEVEL has decimals \(V\), and a texture/);
+refused('decimals as the colour', { link: '01 SHADE.\n   05 S PIC S9V99 COMP-5.', body: '    MOVE 1 TO R\n    MOVE 1 TO S' }, /S has decimals \(V\), so it can't be the colour/);
+
+test('decimals: the digits are a whole number, and the GLSL is valid', () => {
+  const src = pixel({ local: '01 P PIC S9(3)V99 COMP-5 VALUE 12.34.\n01 Q PIC S9(3)V9(3) COMP-5.', ws: '01 RATE PIC SV9(4) VALUE .0875.',
+    body: '    COMPUTE Q ROUNDED = P * RATE\n    DIVIDE P BY 3 GIVING Q\n    IF Q > 4.1 AND P = 12.340\n        COMPUTE R = Q\n    END-IF' });
+  const { code } = compile(src);
+  assert.match(code, /int P = 1234;/); assert.match(code, /RATE\[1\] = int\[1\]\(875\)|875/);
+  assert.match(code, /\(P \* 10\) == 12340/);
+  valid(code);
+});
+
+test('a decimal from the page: a uniform the stage scales, and a number in L', () => {
+  const src = pixel({ link: '01 PRICE PIC S9(3)V99 COMP-5.', body: '    COMPUTE R = PRICE * 2' });
+  assert.deepEqual(compile(src).uniforms.find(u => u.name === 'PRICE'), { name: 'PRICE', id: 'PRICE', type: 'int', scale: 2 });
+  const js = compile(card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. T.
+DATA DIVISION.
+LINKAGE SECTION.
+01 PRICE PIC S9(3)V99 COMP-5.
+01 TOTAL PIC S9(3)V99 COMP-5.
+01 RATES.
+   05 RATE PIC SV999 COMP-5 OCCURS 2 TIMES.
+PROCEDURE DIVISION USING PRICE TOTAL RATES.
+MAIN-LINE.
+    COMPUTE TOTAL ROUNDED = PRICE * 1.5
+    ADD RATE(1) RATE(2) TO TOTAL
+    GOBACK.`), { target: 'js' });
+  const p = new Function(js.code)();
+  p.L.PRICE = 2.35; p.L.RATE.set([0.1, -0.025]); p.RUN();
+  // 3.525 rounds to 3.53, and 3.53 + 0.075 is cut to 3.60.
+  assert.equal(p.L.TOTAL, 3.6);
+  assert.equal(p.L.PRICE, 2.35);
+});
+
+test('a decimal VALUE is a dial, and withDial writes its decimals', () => {
+  const src = pixel({ ws: '01 GAIN PIC S9V99 COMP-5 VALUE 1.25.', body: '    COMPUTE R = GAIN' }), [dial] = compile(src).dials;
+  assert.equal(dial.value, 1.25); assert.equal(dial.scale, 2);
+  assert.match(withDial(src, dial, 2.5), /VALUE 2\.50\./);
+  assert.match(withDial(src, dial, -0.129), /VALUE -0\.12\./);
+});
+
+test('scaled is what a decimal item holds: cut, not rounded, unless asked', () => {
+  assert.equal(scaled(12.34, 2), 1234); assert.equal(scaled(-2.999, 2), -299); assert.equal(scaled(2.995, 2, true), 300);
+  assert.equal(scaled(7, 3), 7000); assert.equal(scaled(1e-7, 2), 0); assert.equal(scaled(2.9, 0), 2);
+});
+
 test('text past column 72 does not exist', () => {
   const long = '           MOVE 1 TO A'.padEnd(72) + 'GARBAGE';
   compile(pixel({}).replace('           MOVE 1 TO R', long + '\n           MOVE A TO R'));
@@ -162,6 +212,11 @@ test('withDial changes one VALUE and stays inside column 72', () => {
 test('pack fills a record as COBOL lays it out', () => {
   const [record] = compile(pixel({ link: '01 G.\n   05 S PIC X(3).\n   05 N PIC S9(3) COMP-3.\n   05 T PIC X(2) OCCURS 2 TIMES.', body: '    COMPUTE R = N + FUNCTION ORD(S(1:1))\n              + FUNCTION ORD(T(1)(1:1))' })).linkage.filter(r => r.name === 'G');
   assert.deepEqual([...pack(record, { S: 'A', N: -42, T: ['B', 'CD'] })], [65, 32, 32, 0x04, 0x2d, 66, 32, 67, 68, 0, 0, 0]);
+});
+
+test('pack writes a decimal\'s digits as GnuCOBOL does', () => {
+  const [record] = compile(pixel({ link: '01 G.\n   05 S PIC X.\n   05 D PIC S9(2)V99.\n   05 P PIC 9V9 COMP-3.', body: '    COMPUTE R = D + P + FUNCTION ORD(S)' })).linkage.filter(r => r.name === 'G');
+  assert.deepEqual([...pack(record, { S: 'A', D: -12.34, P: 0.75 })], [65, 0x31, 0x32, 0x33, 0x34 | 64, 0x00, 0x7f, 0]);
 });
 
 test('measure hears bass, and a beat only when it jumps', () => {

@@ -9,7 +9,7 @@
 // and a VALUE can be changed while the program runs. A program that doesn't compile
 // is reported, and the last one that did stays on the screen.
 
-import { compile, pack } from './cobgl.js';
+import { compile, pack, scaled } from './cobgl.js';
 import { FULL_SCREEN, SHOW_PICTURE } from './library.js';
 
 const MODES = { triangles: 'TRIANGLES', strip: 'TRIANGLE_STRIP', points: 'POINTS', lines: 'LINES' };
@@ -202,10 +202,10 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
           if (u.type === 'bytes') {
             const buf = pack(made.linkage.find(r => r.name === u.name), own), whole = new Int32Array(Math.ceil(u.size / 16) * 4);
             whole.set(new Int32Array(buf.buffer)); gl.uniform4iv(prog.at(u.id), whole);
-          } else if (u.type === 'int') gl.uniform1i(prog.at(u.id), Math.trunc(own[u.name] ?? 0));
+          } else if (u.type === 'int') gl.uniform1i(prog.at(u.id), scaled(own[u.name] ?? 0, u.scale ?? 0));
           else gl.uniform1f(prog.at(u.id), own[u.name] ?? 0);
         }
-        for (const d of made.dials) { const v = turned.get(d.name) ?? d.value; d.type === 'int' ? gl.uniform1i(prog.at(d.id), v) : gl.uniform1f(prog.at(d.id), v); }
+        for (const d of made.dials) { const v = turned.get(d.name) ?? d.value; d.type === 'int' ? gl.uniform1i(prog.at(d.id), scaled(v, d.scale ?? 0)) : gl.uniform1f(prog.at(d.id), v); }
       }
       if (pixel.state) { gl.uniform1i(prog.at(pixel.state.fresh), pass.memory.fresh ? 1 : 0); pass.memory.fresh = false; }
       if (pass.blend === 'none') gl.disable(gl.BLEND);

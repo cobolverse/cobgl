@@ -13,7 +13,7 @@ import { INPUTS, called } from './programs.mjs';
 const here = f => new URL(f, import.meta.url).pathname;
 const none = spawnSync('cobc', ['--version']).error && !process.env.CI;
 
-for (const [file, programs] of [['language.cob', {}], ['bytes.cob', {}], ['calls.cob', called]]) {
+for (const [file, programs] of [['language.cob', {}], ['bytes.cob', {}], ['calls.cob', called], ['decimals.cob', {}]]) {
   test(`${file}: cobgl agrees with GnuCOBOL`, { skip: none && 'no cobc here' }, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cobgl-')), exe = path.join(dir, 'driver');
     const source = fs.readFileSync(here(file), 'utf8'), { code, program } = compile(source, { target: 'js', file, programs });

@@ -22,6 +22,8 @@
        01 BOARD.
           05 BOARD-ROW         OCCURS 3 TIMES.
              10 SQUARE         COMP-2 OCCURS 4 TIMES.
+       01 PRICE                PIC S9(5)V99 COMP-5 VALUE 19.99.
+       01 SHARE                PIC S9V9(4) COMP-5.
        01 STATE-NOW            PIC S9(9) COMP-5 VALUE 0.
           88 STATE-LOW         VALUE 1 THRU 3.
           88 STATE-ODD-ONE     VALUE 7 9.
@@ -39,6 +41,7 @@
            PERFORM DECISIONS
            PERFORM LOOPS
            PERFORM GROUPS
+           PERFORM DECIMALS
            GOBACK.
 
        ARITHMETIC.
@@ -197,3 +200,29 @@
            MOVE 2 TO I
            COMPUTE ANS(46) = SQUARE(I + 1, 4) - SQUARE(1, I)
            MOVE SQUARE(2, 3) TO ANS(47) ANS(48).
+
+      *    Fixed-point, which test/decimals.cob covers in full. These
+      *    are the ones the C target has too.
+       DECIMALS.
+           COMPUTE I = A * 8
+           DIVIDE I BY 30 GIVING SHARE ROUNDED
+           MOVE SHARE TO ANS(49)
+           COMPUTE PRICE ROUNDED = PRICE * SHARE
+           MOVE PRICE TO ANS(50)
+           ADD 0.015 TO PRICE ROUNDED
+           MOVE PRICE TO ANS(51)
+           COMPUTE J = PRICE * 100
+           MOVE J TO ANS(52)
+           MOVE 0 TO T
+           IF PRICE < 1.5 OR SHARE = 0.1
+               ADD 1 TO T
+           END-IF
+           IF PRICE >= SHARE
+               ADD 2 TO T
+           END-IF
+           MOVE T TO ANS(53)
+           COMPUTE T = I / 8
+           COMPUTE PRICE ROUNDED = T * -1.5
+           MOVE PRICE TO ANS(54)
+           DIVIDE PRICE BY SHARE GIVING PRICE
+           MOVE PRICE TO ANS(55).
