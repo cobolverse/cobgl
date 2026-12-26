@@ -290,8 +290,8 @@ function show() {
   history.replaceState(null, '', stop.key ? `#${stop.key}` : location.pathname + location.search);
   $('#rail').querySelectorAll('li').forEach((li, k) => li.classList.toggle('now', k === stop.group));
   updateRail();
-  if (stop.kind === 'open') { card.hidden = true; $('#intro').classList.remove('away'); $('#rail').classList.remove('on'); return; }
-  $('#intro').classList.add('away'); $('#rail').classList.add('on');
+  if (stop.kind === 'open') { card.hidden = true; $('#intro').classList.remove('away'); $('#intro').inert = false; $('#rail').classList.remove('on'); return; }
+  $('#intro').classList.add('away'); $('#intro').inert = true; $('#rail').classList.add('on');
   card.hidden = false;
   card.classList.add('swap');
   setTimeout(() => {
