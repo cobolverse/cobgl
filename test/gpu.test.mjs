@@ -323,3 +323,15 @@ test('a pass reads its own values before the frame\'s: tables and numbers', { sk
   }, pixel({ link: '01 LEVELS.\n   05 LEVEL COMP-1 OCCURS 1 TIMES.\n01 BOOST COMP-1.', body: '    COMPUTE R = LEVEL(1) + BOOST' }));
   assert.equal(got, 2 + 100 + 30 + 1000);
 });
+
+test('direct: the screen\'s passes draw straight on the canvas, unless something reads the screen', { skip }, async () => {
+  const got = await page.evaluate(([plain, echo]) => {
+    const s = stage(2, 2, { direct: true }), out = [];
+    must(s.edit([{ pixel: plain }, { pixel: plain, blend: 'add' }])); s.frame({ LEVEL: 0.2 }); out.push(s.direct, red(s)[0]);
+    must(s.edit(echo)); s.frame(); s.frame(); out.push(s.direct);
+    return out;
+  }, [pixel({ link: '01 LEVEL COMP-1.', body: '    MOVE LEVEL TO R' }), pixel({ link: '01 LAST-FRAME.\n   05 LAST-ROW OCCURS 2 TIMES.\n      10 LAST-DOT OCCURS 2 TIMES.\n         15 LAST-R COMP-1.', body: '    COMPUTE R = LAST-R(1, 1) + 1' })]);
+  assert.equal(got[0], true);
+  assert.equal(got[1], Math.round(0.4 * 255) / 255);
+  assert.equal(got[2], false);
+});
