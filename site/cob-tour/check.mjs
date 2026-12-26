@@ -19,6 +19,8 @@ const light = (page) => page.evaluate(() => {
   return { mean: sum / (px.length / 4), bright };
 });
 const frames = (page, n) => page.waitForFunction((n) => window.__tour?.frames > n, n, { timeout: 60000 });
+// A flight on a slow software GPU takes longer than it would on yours: wait until it lands.
+const landed = async (page) => { await page.waitForFunction(() => !window.__tour.flying, null, { timeout: 60000 }); await page.waitForTimeout(800); };
 
 await check(process.argv[2] || '_site', async (page, name, assert) => {
   const root = page.url();
@@ -41,12 +43,12 @@ await check(process.argv[2] || '_site', async (page, name, assert) => {
   await shot(page, `${name}-open`);
 
   await page.locator('#begin').click();
-  await page.waitForTimeout(4000);
+  await landed(page);
   assert.equal(await page.locator('#name').textContent(), GROUPS[0].name);
   await shot(page, `${name}-group`);
 
   await page.keyboard.press('ArrowRight');
-  await page.waitForTimeout(4000);
+  await landed(page);
   assert.equal(await page.locator('#name').textContent(), PROJECTS[0].name);
   const near = await light(page);
   console.log(`  ${name}: at ${PROJECTS[0].repo}, light mean ${near.mean.toFixed(4)}, ${near.bright} bright pixels`);
@@ -60,7 +62,7 @@ await check(process.argv[2] || '_site', async (page, name, assert) => {
     await page.keyboard.press('ArrowRight');
     await page.waitForTimeout(260);
   }
-  await page.waitForTimeout(3500);
+  await landed(page);
   assert.equal(await page.locator('#name').textContent(), 'cobolverse.github.io');
   await shot(page, `${name}-home`);
 
@@ -77,7 +79,7 @@ await check(process.argv[2] || '_site', async (page, name, assert) => {
   await page.waitForTimeout(600);
   await shot(page, `${name}-chart`);
   await page.locator('#chart li button', { hasText: 'Fuzz Aquarium' }).click();
-  await page.waitForTimeout(4000);
+  await landed(page);
   assert.equal(await page.locator('#name').textContent(), 'Fuzz Aquarium');
   await shot(page, `${name}-aquarium`);
 

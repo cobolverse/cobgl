@@ -104,11 +104,20 @@ if (stage) {
     $('#code-said').textContent = `${FILES.length} files and ${lines.toLocaleString()} lines of COBOL: ten programs draw the sky on your graphics card, and three more place the stars and fly you through them in JavaScript. cobgl compiled them all in ${Math.round(performance.now() - started)} ms when the page loaded.`;
   }
 }
-window.__tour = { stage, stops, stars, get at() { return at; }, get frames() { return frames; } };
+window.__tour = { stage, stops, stars, get at() { return at; }, get frames() { return frames; }, get flying() { return !!leg && leg.t < 1; } };
 
 /* ---- flying */
 let at = 0, leg = null, lastView = null, swingYaw = 0, swingPitch = 0, zoom = 1, idle = 0;
 let clock = 0, lastMs = null, frames = 0, dawn = 0, mood = [0.5, 0.5, 0.6];
+// Where on the screen the star you came to see sits: a little right of the middle, clear of
+// the card, or on a phone a little above it. The eye turns; it doesn't move.
+const aim = { yaw: 0, pitch: 0 };
+function aimFor(stop) {
+  const phone = innerWidth < 640;
+  if (stop.kind === 'project' || stop.kind === 'home') return phone ? { yaw: 0, pitch: -0.2 } : { yaw: -0.13, pitch: -0.03 };
+  if (stop.kind === 'group') return phone ? { yaw: 0, pitch: -0.16 } : { yaw: -0.1, pitch: 0 };
+  return { yaw: 0, pitch: 0 };
+}
 function viewOf(stop) { return stop.view; }
 function current() {
   if (!lastView) return { ...viewOf(stops[at]) };
@@ -206,6 +215,7 @@ function placeTags(view) {
     let alpha = 0;
     if (q.front && q.x > -60 && q.x < W + 60 && q.y > 0 && q.y < H) {
       if (stop.kind === 'home') alpha = 0.95;
+      else if (stop.kind === 'open') alpha = 0;
       else if (stop.group !== k) alpha = q.z > 22 ? 0.8 : 0;
       else alpha = stop.kind === 'group' ? 0 : 0;
     }
@@ -459,7 +469,10 @@ function frame(ms) {
   const dt = lastMs === null ? 1 / 60 : Math.min(0.1, (ms - lastMs) / 1000);
   lastMs = ms; clock += dt; frames++;
   dawn = Math.min(1, dawn + dt / (STILL ? 0.01 : 2.2));
-  const view = step(dt);
+  const want = aimFor(stops[at]), k = Math.min(1, dt * 2.2);
+  aim.yaw += (want.yaw - aim.yaw) * k; aim.pitch += (want.pitch - aim.pitch) * k;
+  const view = { ...step(dt) };
+  view.V_YAW += aim.yaw; view.V_PITCH += aim.pitch;
   if (pilot && (!leg || leg.t >= 1)) {
     pilotTimer += dt;
     const dwell = stops[at].kind === 'group' ? 7 : 9;
