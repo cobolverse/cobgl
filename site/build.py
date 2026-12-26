@@ -11,7 +11,7 @@ import subprocess
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
-PAGE = ["index.html", "kit.css", "theme.css", "kit.js", "app.js", "fonts"]
+PAGE = ["index.html", "kit.css", "theme.css", "kit.js", "app.js", "fonts", "cob-tour"]
 PROGRAMS = [
     {"name": "SWARM", "what": "A vertex program that hands records to a pixel program: 1,500 flying letters.",
      "files": [HERE / "programs/SWARM.cob", HERE / "programs/STAMP.cob"], "mode": "points", "count": 1500, "blend": "over"},
@@ -40,7 +40,10 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     (out / "data").mkdir(parents=True)
     for name in PAGE:
-        (shutil.copytree if (HERE / name).is_dir() else shutil.copy)(HERE / name, out / name)
+        if (HERE / name).is_dir():
+            shutil.copytree(HERE / name, out / name, ignore=shutil.ignore_patterns("check.mjs"))
+        else:
+            shutil.copy(HERE / name, out / name)
     shutil.copytree(ROOT / "src", out / "src")
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     (out / "data/site.json").write_text(json.dumps({
