@@ -83,7 +83,7 @@ function paintLanes(focus, group) {
 const canvas = $('#sky');
 let stage = null, built = null, dials = [];
 function sorry(message) { const p = $('#sorry'); p.hidden = false; p.textContent = message; }
-try { stage = createStage(canvas, { pixelRatio: Math.min(devicePixelRatio || 1, Number(params.get('dpr')) || 1.5) }); }
+try { stage = createStage(canvas, { books, programs, pixelRatio: Math.min(devicePixelRatio || 1, Number(params.get('dpr')) || 1.5) }); }
 catch (e) { sorry(`${e.message} The tour still works, with words instead of stars.`); }
 const passes = () => [
   { name: 'SKY', pixel: text['SKY.cob'], file: 'SKY.cob', to: 'SKY', scale: 0.5 },
