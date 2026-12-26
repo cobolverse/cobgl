@@ -55,7 +55,7 @@ export function readFixed(source, file) {
   return out;
 }
 
-const TOKEN = /\s+|==|[Xx]"[0-9A-Fa-f]*"|[Xx]'[0-9A-Fa-f]*'|"(?:[^"]|"")*"|'(?:[^']|'')*'|\*\*|<=|>=|<>|\d+\.\d+(?![\w-])|\d+(?![\w-])|[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*|[-+*/=<>():.,;]/y;
+const TOKEN = /\s+|==|[Xx]"[0-9A-Fa-f]*"|[Xx]'[0-9A-Fa-f]*'|"(?:[^"]|"")*"|'(?:[^']|'')*'|\*\*|<=|>=|<>|\d+\.\d+(?![\w-])|(?<![\w)])\.\d+(?![\w-])|\d+(?![\w-])|[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*|[-+*/=<>():.,;]/y;
 
 function lex(lines) {
   const toks = [];
@@ -68,7 +68,7 @@ function lex(lines) {
       const t = m[0];
       if (/^\s/.test(t)) { space = true; pos = TOKEN.lastIndex; continue; }
       const hex = /^[Xx]["']/.test(t);
-      const kind = /^\d+(\.\d+)?$/.test(t) ? 'num' : hex || t[0] === '"' || t[0] === "'" ? 'str' : /^[A-Za-z0-9]/.test(t) ? 'word' : 'punct';
+      const kind = /^(\d+(\.\d+)?|\.\d+)$/.test(t) ? 'num' : hex || t[0] === '"' || t[0] === "'" ? 'str' : /^[A-Za-z0-9]/.test(t) ? 'word' : 'punct';
       // Commas and semicolons are noise in COBOL, except between arguments,
       // where the parser asks whether one was there.
       if (t === ',' || t === ';') { if (toks.length) toks.at(-1).comma = true; }
@@ -258,8 +258,13 @@ class Parser {
           it.pic = pic; it.picTok = c;
           const count = p => [...p.matchAll(/([X9])(?:\((\d+)\))?/g)].reduce((n, m) => n + (m[2] ? +m[2] : 1), 0);
           if (/^S?(9(\(\d+\))?)+$/.test(pic)) { it.type = 'int'; it.digits = count(pic); it.signed = pic[0] === 'S'; }
+          else if (/^S?(9(\(\d+\))?)*V(9(\(\d+\))?)+$/.test(pic)) {
+            // Fixed-point: the digits are kept as a whole number, and the V says how many of them are decimals.
+            const [whole, part] = pic.split('V');
+            it.type = 'int'; it.digits = count(whole) + count(part); it.scale = count(part); it.signed = pic[0] === 'S';
+          }
           else if (/^(X(\(\d+\))?)+$/.test(pic)) { it.type = 'alnum'; it.bytes = count(pic); }
-          else this.fail(`PIC ${pic} isn't supported. cobgl has integers (PIC S9(n)), floats (COMP-1, COMP-2) and text (PIC X(n)).`, c);
+          else this.fail(`PIC ${pic} isn't supported. cobgl has integers (PIC S9(n)), decimals (PIC S9(n)V9(n)), floats (COMP-1, COMP-2) and text (PIC X(n)).`, c);
         } else if (c.t === 'COMP-1' || c.t === 'COMP-2') { it.type = 'float'; it.usage = c.t; it.bytes = c.t === 'COMP-1' ? 4 : 8; }
         else if (c.t === 'COMP-5') { it.type ??= 'int'; it.usage = 'COMP-5'; }
         else if (c.t === 'COMP-3' || c.t === 'PACKED-DECIMAL') { it.type ??= 'int'; it.usage = 'COMP-3'; }
@@ -315,7 +320,7 @@ class Parser {
     if (sign === 1 && t.kind === 'str') return { k: 'str', v: t.v, tok: t };
     if (t.kind === 'word' && this.consts.has(t.t)) { const c = this.consts.get(t.t); return { ...c, v: sign * c.v }; }
     if (t.kind !== 'num') this.fail(`Expected a number but found ${t.t}.`, t);
-    return { k: 'num', v: sign * +t.t, int: !t.t.includes('.') };
+    return { k: 'num', v: sign * +t.t, int: !t.t.includes('.'), src: t.t };
   }
   constInt() { const l = this.literal(); if (!l.int) this.fail('Expected a whole number.'); return l.v; }
 
@@ -390,7 +395,7 @@ class Parser {
   }
   atom() {
     const t = this.p;
-    if (t.kind === 'num') { this.next(); return { k: 'num', v: +t.t, int: !t.t.includes('.'), tok: t }; }
+    if (t.kind === 'num') { this.next(); return { k: 'num', v: +t.t, int: !t.t.includes('.'), tok: t, src: t.t }; }
     if (this.eat('(')) { const e = this.expr(); this.need(')'); return { k: 'paren', a: e }; }
     if (t.kind === 'word' && t.t in FIGURATIVE) { this.next(); return { k: 'num', v: 0, int: true, fig: '0' }; }
     if (t.kind === 'str') { this.next(); return { k: 'str', v: t.v, tok: t }; }
@@ -708,7 +713,7 @@ function analyse(ps, head, everything = false, link = null) {
 const isFloat = e => {
   switch (e.k) {
     case 'num': case 'const': return !e.int;
-    case 'ref': return e.sym.type === 'float';
+    case 'ref': return e.sym.type === 'float' || !!e.sym.scale;
     case 'neg': case 'paren': return isFloat(e.a);
     case 'bin': return e.op === '/' || e.op === '**' || isFloat(e.a) || isFloat(e.b);
     case 'raw': return false;
@@ -716,6 +721,44 @@ const isFloat = e => {
   }
   return true;
 };
+
+/* ---- decimals: PIC S9(n)V9(m) is a whole number of 10^-m */
+
+/** A number as a decimal item of `s` decimals holds it: its digits, as a whole number. 12.34 in PIC 9V99 is 1234.
+ *  The number is read as JavaScript writes it, so 12.34 is 12.34 and not the binary fraction just under it. */
+export function scaled(v, s = 0, rounded = false) {
+  v = Number(v) || 0;
+  let t = String(Math.abs(v));
+  if (t.includes('e')) t = Math.abs(v).toFixed(Math.min(100, s + 20));
+  const [a, b = ''] = t.split('.'), digits = (b + '0'.repeat(s)).slice(0, s);
+  let r = Number(a + digits);
+  if (rounded && b[s] >= '5') r++;
+  return v < 0 ? -r : r;
+}
+// The digits of a whole number of 10^-s, written out: 1234 and 2 is 12.34.
+const decimalText = (raw, s) => {
+  if (!s) return String(raw);
+  const t = String(Math.abs(raw)).padStart(s + 1, '0');
+  return `${raw < 0 ? '-' : ''}${t.slice(0, -s)}.${t.slice(-s)}`;
+};
+const decimalsOf = e => e.src?.includes('.') ? e.src.split('.')[1].length : 0;
+const unparen = e => e.k === 'paren' ? unparen(e.a) : e;
+const some = (e, f) => !!e && (f(e) || some(e.a, f) || some(e.b, f) || (e.args ?? []).some(x => some(x, f)));
+const hasV = e => some(e, x => x.k === 'ref' && !!x.sym.scale);
+const hasDiv = e => some(e, x => x.k === 'bin' && x.op === '/');
+// Whether an expression can be worked out in whole numbers: no floats, no text, and only the functions that keep a number whole.
+const exactly = e => {
+  switch (e.k) {
+    case 'num': case 'const': return true;
+    case 'ref': return e.sym.type === 'int' && !e.sym.kids.length && !e.rm;
+    case 'neg': case 'paren': return exactly(e.a);
+    case 'bin': return e.op === '**' ? unparen(e.b).k === 'num' && unparen(e.b).int && unparen(e.b).v >= 0 && unparen(e.b).v <= 8 && exactly(e.a) : exactly(e.a) && exactly(e.b);
+    case 'fn': return ['ABS', 'MIN', 'MAX'].includes(e.f) && e.args.every(exactly);
+  }
+  return false;
+};
+// How many digits a native integer has room for.
+const NATIVE_DIGITS = { 1: 3, 2: 5, 4: 10, 8: 19 };
 
 class Backend {
   constructor(ps, head, order) { this.ps = ps; this.head = head; this.order = order; this.out = []; this.depth = 0; }
@@ -731,6 +774,108 @@ class Backend {
     if (!float) return String(Math.trunc(v));
     let s = String(v); if (s.includes('e')) s = v.toFixed(20).replace(/0+$/, ''); return /\./.test(s) ? s : s + '.0';
   }
+  // A whole-number expression, exactly: its code, how many decimals it has, and how big it can get.
+  fixed(e) {
+    switch (e.k) {
+      case 'num': case 'const': { const s = decimalsOf(e), raw = scaled(e.v, s); return { code: this.num(raw, false), s, max: Math.abs(raw), raw }; }
+      case 'ref': return { code: this.raw(e), s: e.sym.scale ?? 0, max: 10 ** (e.sym.digits ?? NATIVE_DIGITS[e.sym.bytes] ?? 19) - 1 };
+      case 'paren': { const a = this.fixed(e.a); return { ...a, code: `(${a.code})` }; }
+      case 'neg': { const a = this.fixed(e.a); return a.raw !== undefined ? { ...a, code: this.num(-a.raw, false), raw: -a.raw } : { ...a, code: `(-${a.code})` }; }
+      case 'fn': {
+        const xs = e.args.map(x => this.fixed(x));
+        if (e.f === 'ABS') return { ...xs[0], code: `${this.intFn('ABS')}(${xs[0].code})` };
+        const s = Math.max(...xs.map(x => x.s)), all = xs.map(x => this.align(x, s));
+        return { code: all.map(x => x.code).reduce((a, b) => `${this.intFn(e.f)}(${a}, ${b})`), s, max: Math.max(...all.map(x => x.max)) };
+      }
+      case 'bin': {
+        if (e.op === '/') throw new CobolError('A division inside a bigger expression with decimals in it can\'t be worked out exactly. Divide on its own first, as in COMPUTE Q = A / B, and use Q.', this.tok);
+        if (e.op === '**') {
+          const n = unparen(e.b).v;
+          if (n === 0) return { code: '1', s: 0, max: 1 };
+          let r = this.fixed(e.a);
+          for (let k = 1; k < n; k++) r = this.times(r, this.fixed(e.a));
+          return r;
+        }
+        const a = this.fixed(e.a), b = this.fixed(e.b);
+        if (e.op === '*') return this.times(a, b);
+        const s = Math.max(a.s, b.s), x = this.align(a, s), y = this.align(b, s);
+        return { code: `(${x.code} ${e.op} ${y.code})`, s, max: this.check(x.max + y.max) };
+      }
+    }
+  }
+  times(a, b) { return { code: `(${a.code} * ${b.code})`, s: a.s + b.s, max: this.check(a.max * b.max) }; }
+  // The same number with s decimals.
+  align(x, s) {
+    if (x.s >= s) return x;
+    const m = 10 ** (s - x.s), max = this.check(x.max * m);
+    return x.raw !== undefined ? { code: this.num(x.raw * m, false), s, max, raw: x.raw * m } : { code: `(${x.code} * ${this.num(m, false)})`, s, max };
+  }
+  // Every number along the way has to fit in a whole number.
+  check(max) {
+    if (max > this.limit) {
+      const digits = String(Math.round(max)).length;
+      throw new CobolError(`This needs numbers of ${digits} digits along the way, and ${this.room}. Give the items fewer digits, or use COMP-1 where it doesn't have to be exact.`, this.tok);
+    }
+    return max;
+  }
+  limit = 2147483647; room = 'a GPU\'s whole numbers hold 9';
+  // What to store in an item: a float, or a whole number that has as many decimals as the item.
+  rvalue(to, e, rounded) {
+    const sym = to.sym, t = sym.scale ?? 0;
+    if (sym.type === 'float') {
+      if (hasV(e) && exactly(e) && !hasDiv(e)) { const x = this.fixed(e); return x.s ? `(${this.toFloat(x.code)} / ${this.num(10 ** x.s, true)})` : this.toFloat(x.code); }
+      return this.ex(e, true);
+    }
+    if (t || hasV(e)) {
+      const q = unparen(e);
+      if (q.k === 'bin' && q.op === '/' && exactly(q.a) && exactly(q.b)) return this.divide(to, q, t, rounded);
+      if (q.k === 'bin' && q.op === '*' && exactly(q)) return this.product(q, t, rounded);
+      if (exactly(e)) return this.rescale(this.fixed(e), t, rounded, sym);
+      // A float on the way: cut, or rounded away from zero, as GnuCOBOL does.
+      return `${this.intFn('cob_fraw')}(${this.ex(e, true)}, ${this.num(10 ** t, true)}, ${t}, ${rounded ? 1 : 0})`;
+    }
+    if (!isFloat(e)) return this.ex(e, false);
+    return rounded ? this.round(this.ex(e, true)) : this.toInt(this.ex(e, true));
+  }
+  rescale(x, t, rounded, sym) {
+    // MOVE 1234567 TO an item of three whole digits keeps 567, as COBOL does, and 567.00 fits where 1234567.00 might not.
+    if (x.s < t && x.max * 10 ** (t - x.s) > this.limit && sym?.digits) {
+      const m = 10 ** (sym.digits - t + x.s);
+      if (m - 1 < x.max) x = { code: `${this.intFn('cob_cut')}(${x.code}, ${this.num(m, false)})`, s: x.s, max: m - 1 };
+    }
+    if (x.s <= t) return this.align(x, t).code;
+    const m = this.num(10 ** (x.s - t), false);
+    return `${this.intFn(rounded ? 'cob_round' : 'cob_sdiv')}(${x.code}, ${m})`;
+  }
+  // A * B, where the product would be too big but what is kept of it isn't, as in money times a rate:
+  // the part of A over the decimals that are dropped, times B, plus what is left of A times B, cut.
+  product(q, t, rounded) {
+    const a = this.fixed(q.a), b = this.fixed(q.b), d = a.s + b.s - t - (rounded ? 1 : 0);
+    if (a.max * b.max <= this.limit || d <= 0) return this.rescale(this.times(a, b), t, rounded);
+    const m = 10 ** d;
+    this.check(Math.ceil(a.max / m) * b.max + b.max); this.check((m - 1) * b.max);
+    const v = `${this.intFn('cob_mulcut')}(${a.code}, ${b.code}, ${this.num(m, false)})`;
+    return rounded ? `${this.intFn('cob_round')}(${v}, 10)` : v;
+  }
+  // A / B, exactly, to as many decimals as the item has. Dividing by zero leaves the item as it was, as GnuCOBOL does.
+  divide(to, q, t, rounded) {
+    const a = this.fixed(q.a), b = this.fixed(q.b), k = t + b.s - a.s + (rounded ? 1 : 0), div = this.intFn('cob_sdiv');
+    let top = a.code, v;
+    if (k > 0 && a.max * 10 ** k > this.limit) {
+      // Long division, a digit at a time, so that A times 10^k needn't fit. The answer keeps as many digits
+      // as the item has, the ones on the right, which is what COBOL keeps of an answer too big for it.
+      this.check(b.max * 10);
+      const keep = Math.min(to.sym.digits ?? 18, String(this.limit).length - 1) + (rounded ? 1 : 0);
+      v = `${this.intFn('cob_divk')}(${a.code}, ${b.code}, ${k}, ${this.num(10 ** Math.min(keep, String(this.limit).length - 1), false)})`;
+    } else {
+      if (k > 0) top = `(${a.code} * ${this.num(10 ** k, false)})`;
+      else if (k < 0) top = `${div}(${a.code}, ${this.num(10 ** -k, false)})`;
+      v = `${div}(${top}, ${b.code})`;
+    }
+    if (rounded) v = `${this.intFn('cob_round')}(${v}, 10)`;
+    return `(${b.code} != 0 ? ${v} : ${this.raw(to)})`;
+  }
+  raw(r) { return this.load(r); }
   // Emit expression e as a float (want = true) or leave integers alone.
   ex(e, want) {
     if (e.k === 'fn' && (e.f === 'ORD' || e.f === 'LENGTH')) { const c = this.textFn(e); return want ? this.toFloat(c) : c; }
@@ -738,7 +883,7 @@ class Backend {
     if (want && !f && e.k !== 'num' && e.k !== 'const') return this.toFloat(this.ex(e, false));
     switch (e.k) {
       case 'num': case 'const': return this.num(e.v, want || f);
-      case 'ref': return this.load(e);
+      case 'ref': { const c = this.load(e); return e.sym.scale ? `(${this.toFloat(c)} / ${this.num(10 ** e.sym.scale, true)})` : c; }
       case 'raw': return e.code;
       case 'paren': return `(${this.ex(e.a, want)})`;
       case 'neg': return `(-${this.ex(e.a, want)})`;
@@ -763,7 +908,14 @@ class Backend {
       case 'and': return `(${this.cond(c.a)} && ${this.cond(c.b)})`;
       case 'or': return `(${this.cond(c.a)} || ${this.cond(c.b)})`;
       case 'not': return `!(${this.cond(c.a)})`;
-      case 'rel': { const w = isFloat(c.a) || isFloat(c.b); return `${this.ex(c.a, w)} ${c.op} ${this.ex(c.b, w)}`; }
+      case 'rel': {
+        // Decimals compare exactly, at the same number of decimals.
+        if ((hasV(c.a) || hasV(c.b)) && exactly(c.a) && exactly(c.b) && !hasDiv(c.a) && !hasDiv(c.b)) {
+          const a = this.fixed(c.a), b = this.fixed(c.b), s = Math.max(a.s, b.s);
+          return `${this.align(a, s).code} ${c.op} ${this.align(b, s).code}`;
+        }
+        const w = isFloat(c.a) || isFloat(c.b); return `${this.ex(c.a, w)} ${c.op} ${this.ex(c.b, w)}`;
+      }
       case 'cond88': return '(' + c.c.ranges.map(([lo, hi]) => hi
         ? this.cond({ k: 'and', a: { k: 'rel', op: '>=', a: c.ref, b: lo }, b: { k: 'rel', op: '<=', a: c.ref, b: hi } })
         : this.cond({ k: 'rel', op: '==', a: c.ref, b: lo })).join(' || ') + ')';
@@ -771,13 +923,11 @@ class Backend {
   }
   assign(to, e, rounded) {
     this.checkWrite(to);
-    const t = this.load(to), f = to.sym.type === 'float';
-    if (f) this.line(`${t} = ${this.ex(e, true)};`);
-    else if (!isFloat(e)) this.line(`${t} = ${this.ex(e, false)};`);
-    else this.line(`${t} = ${rounded ? this.round(this.ex(e, true)) : this.toInt(this.ex(e, true))};`);
+    this.line(`${this.load(to)} = ${this.rvalue(to, e, rounded)};`);
   }
   leafRefs(r) { return leaves(r.sym).map(s => ({ k: 'ref', sym: s, subs: r.subs, tok: r.tok })); }
   st(s) {
+    this.tok = s.tok;
     switch (s.k) {
       case 'set': for (const t of s.to) { this.scalar(t); this.assign(t, s.e, t.rounded); } break;
       case 'acc': for (const t of s.to) { this.scalar(t); this.assign(t, { k: 'bin', op: s.op, a: t, b: s.e }, t.rounded); } break;
@@ -785,7 +935,7 @@ class Backend {
         if (!t.sym.kids.length) { if (s.e.k === 'ref') this.scalar(s.e); this.assign(t, s.e); continue; }
         if (s.e.k !== 'ref' || !s.e.sym.kids.length) throw new CobolError('Only a group can be moved to a group here.', s.tok);
         const a = this.leafRefs(s.e), b = this.leafRefs(t);
-        if (a.length !== b.length || a.some((x, i) => x.sym.type !== b[i].sym.type)) throw new CobolError(`${s.e.sym.name} and ${t.sym.name} are laid out differently.`, s.tok);
+        if (a.length !== b.length || a.some((x, i) => x.sym.type !== b[i].sym.type || (x.sym.scale ?? 0) !== (b[i].sym.scale ?? 0))) throw new CobolError(`${s.e.sym.name} and ${t.sym.name} are laid out differently.`, s.tok);
         b.forEach((x, i) => this.assign(x, a[i]));
       } break;
       case 'corr': for (const t of s.to) {
@@ -837,7 +987,7 @@ class Backend {
   loop(s) {
     if (s.times) {
       const n = `t${this.tmp = (this.tmp ?? 0) + 1}`;
-      this.line(`for (${this.intDecl} ${n} = 0; ${n} < ${this.ex(s.times, false)}; ${n}++) {`);
+      this.line(`for (${this.intDecl} ${n} = 0; ${n} < ${isFloat(s.times) ? this.toInt(this.ex(s.times, true)) : this.ex(s.times, false)}; ${n}++) {`);
       this.body(s.body); this.line('}'); return;
     }
     let step = '';
@@ -898,7 +1048,7 @@ const HELPERS = {
   pp: m => `void ${m.id}_pp(int at, int n, int sg, int v) { int x = v < 0 ? -v : v; int low = sg == 0 ? 15 : v < 0 ? 13 : 12; for (int k = n >> 1; k >= 0; k--) { ${m.id}_pb(at + k, low | (k == 0 && (n & 1) == 0 ? 0 : (x % 10) << 4)); x = cob_div(x, 10); low = x % 10; x = cob_div(x, 10); } }`,
 };
 // Which helper needs which, so that each is declared before it is used.
-const NEEDS = { l1: ['b'], l2: ['b'], l4: ['b'], b2: ['b'], b4: ['b'], d: ['b'], p: ['b'], pl2: ['pb'], pl4: ['pb'], pb2: ['pb'], pb4: ['pb'], pd: ['b', 'pb', '$div'], pp: ['pb', '$div'] };
+const NEEDS = { cob_round: ['cob_sdiv'], cob_cut: ['$div'], l1: ['b'], l2: ['b'], l4: ['b'], b2: ['b'], b4: ['b'], d: ['b'], p: ['b'], pl2: ['pb'], pl4: ['pb'], pb2: ['pb'], pb4: ['pb'], pd: ['b', 'pb', '$div'], pp: ['pb', '$div'] };
 
 // How many bytes an item takes, as GnuCOBOL counts them.
 function byteSize(it) {
@@ -923,12 +1073,12 @@ function byteSize(it) {
 }
 
 // Put a value in a record's bytes, for VALUE clauses and for a page that fills in LINKAGE.
-function putBytes(buf, at, it, v) {
+function putBytes(buf, at, it, v, raw = false) {
   const n = it.bytes ?? it.size;
   if (it.type === 'alnum') { const t = String(v); for (let k = 0; k < n; k++) buf[at + k] = k < t.length ? t.charCodeAt(k) : 32; return; }
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   if (it.type === 'float') { view.setFloat32(at, v, true); return; }
-  v = Math.trunc(v);
+  v = raw ? v : scaled(v, it.scale ?? 0);
   let x = Math.abs(v);
   if (it.usage === 'COMP-3') {
     let low = !it.signed ? 15 : v < 0 ? 13 : 12;
@@ -1181,7 +1331,14 @@ class Words extends Backend {
     cob_mod: 'int cob_mod(int a, int b) { int r = a - a / b * b; return r != 0 && (r < 0) != (b < 0) ? r + b : r; }',
     cob_abs: 'int cob_abs(int v) { return v < 0 ? -v : v; }',
     cob_cut: 'int cob_cut(int v, int m) { return v < 0 ? -((-v) - cob_div(-v, m) * m) : v - cob_div(v, m) * m; }',
+    // Division that cuts toward zero whatever the signs, and rounding half away from zero, for decimals.
+    cob_sdiv: 'int cob_sdiv(int a, int b) { int q = abs(a) / abs(b); return (a < 0) != (b < 0) ? -q : q; }',
+    cob_round: 'int cob_round(int a, int m) { int q = cob_sdiv(a, m); int r = a - q * m; return r * 2 >= m ? q + 1 : r * 2 <= -m ? q - 1 : q; }',
+    cob_mulcut: 'int cob_mulcut(int x, int y, int m) { int ax = abs(x); int ay = abs(y); int hi = ax / m; int v = hi * ay + ((ax - hi * m) * ay) / m; return (x < 0) != (y < 0) ? -v : v; }',
+    cob_divk: 'int cob_divk(int a, int b, int k, int m) { int ab = abs(b); int q = abs(a) / ab; int r = abs(a) - q * ab; q = q % m; for (int i = 0; i < k; i++) { r = r * 10; int d = r / ab; q = (q % (m / 10)) * 10 + d; r = r - d * ab; } return (a < 0) != (b < 0) ? -q : q; }',
+    cob_fraw: 'int cob_fraw(float x, float m, int s, int r) { return r != 0 ? int(sign(x) * floor(abs(x) * m + 0.5)) : int(x * m); }',
   };
+  intFn(f) { return { ABS: 'abs', MIN: 'min', MAX: 'max' }[f] ?? this.help(null, f); }
   // Reads go through a parameter to the caller's item.
   load(r) {
     if (r.sym.kids.length) throw new CobolError(`${r.sym.name} is a group, not a number.`, r.tok);
@@ -1202,8 +1359,7 @@ class Words extends Backend {
     this.checkWrite(to);
     const m = this.inBytes(to.sym);
     if (!m) return super.assign(to, e, rounded);
-    const f = to.sym.type === 'float';
-    this.line(`${this.store(to, f ? this.ex(e, true) : !isFloat(e) ? this.ex(e, false) : rounded ? this.round(this.ex(e, true)) : this.toInt(this.ex(e, true)))};`);
+    this.line(`${this.store(to, this.rvalue(to, e, rounded))};`);
   }
   checkWrite(r) {
     const m = this.inBytes(r.sym);
@@ -1217,6 +1373,7 @@ class Words extends Backend {
     if (e.k === 'str' && e.fig) return { fig: e.fig.charCodeAt(0) };
     if (e.k === 'str') { if (!e.v.length) return { fig: 32 }; const m = this.literal(e.v); return { m, p: { c: 0, terms: [] }, n: String(e.v.length), cn: e.v.length, lit: e.v }; }
     if (e.k === 'ref' && e.rm && !this.inBytes(e.sym)) this.load(e);
+    if (e.k === 'ref' && e.sym.scale && !e.rm) throw new CobolError(`${e.sym.name} has decimals (V), and GnuCOBOL doesn't treat those as text either. MOVE it to a whole number first.`, e.tok ?? tok);
     if (e.k !== 'ref' || !(this.isText(e) || (this.inBytes(e.sym) && e.sym.type === 'int' && !e.sym.signed && (!e.sym.usage || e.sym.usage === 'DISPLAY')))) throw new CobolError('A number and text can\'t be mixed here. Move the number to an item such as PIC 9(4), in a record with text, and use that.', e.tok ?? tok);
     return { m: this.inBytes(e.sym), p: this.place(e), ...this.sizeOf(e) };
   }
@@ -1338,7 +1495,7 @@ class Words extends Backend {
     }
     if (!a || !a.sym.kids.length) throw new CobolError('Only a group can be moved to a group here.', tok);
     const x = leaves(a.sym), y = leaves(t.sym), inner = (l, r) => String(dimsOf(l).slice(r.subs.length));
-    if (this.inBytes(a.sym) || x.length !== y.length || x.some((l, i) => l.type !== y[i].type || inner(l, a) !== inner(y[i], t))) throw new CobolError(`${a.sym.name} and ${t.sym.name} are laid out differently.`, tok);
+    if (this.inBytes(a.sym) || x.length !== y.length || x.some((l, i) => l.type !== y[i].type || (l.scale ?? 0) !== (y[i].scale ?? 0) || inner(l, a) !== inner(y[i], t))) throw new CobolError(`${a.sym.name} and ${t.sym.name} are laid out differently.`, tok);
     y.forEach((l, i) => this.every(l, t.subs, all => this.assign({ k: 'ref', sym: l, subs: all, tok }, { k: 'ref', sym: x[i], subs: [...a.subs, ...all.slice(t.subs.length)], tok })));
   }
 
@@ -1383,7 +1540,7 @@ class Words extends Backend {
           putBytes(buf, here, it, !v ? '' : v.k === 'num' ? '0'.repeat(it.size) : v.fig ? v.fig.repeat(it.size) : v.v);
         } else {
           if (v?.k === 'str') throw new CobolError(`${it.name} is a number, and its VALUE is text.`, it.tok);
-          putBytes(buf, here, it, v?.v ?? 0);
+          putBytes(buf, here, it, it.type === 'float' ? v?.v ?? 0 : scaled(v?.v ?? 0, it.scale ?? 0), true);
         }
       }
     };
@@ -1398,7 +1555,7 @@ class Words extends Backend {
       for (const l of leaves(root)) {
         if (!l.type || !l.read || l.written || !l.value || !l.valueAt?.literal || dimsOf(l).length) continue;
         const range = l.conds?.find(c => c.length === 1 && c[0][1])?.[0], { literal, ...where } = l.valueAt;
-        list.push({ name: l.name, id: this.id(l), type: l.type, value: l.value.v, min: range?.[0].v ?? null, max: range?.[1].v ?? null, ...where, program: ps.head.name });
+        list.push({ name: l.name, id: this.id(l), type: l.type, ...(l.scale ? { scale: l.scale } : {}), value: l.value.v, min: range?.[0].v ?? null, max: range?.[1].v ?? null, ...where, program: ps.head.name });
         l.dial = true;
       }
     }
@@ -1406,7 +1563,7 @@ class Words extends Backend {
   }
 }
 // Two items with the same kind can stand for each other in a CALL.
-const kind = l => l.type === 'float' ? l.usage : l.type === 'alnum' ? `X${l.bytes}` : `${l.usage ?? 'DISPLAY'} ${l.signed ? 'S' : ''}${l.digits ?? ''}`;
+const kind = l => l.type === 'float' ? l.usage : l.type === 'alnum' ? `X${l.bytes}` : `${l.usage ?? 'DISPLAY'} ${l.signed ? 'S' : ''}${l.digits ?? ''}${l.scale ? `V${l.scale}` : ''}`;
 
 const words = buf => Array.from(new Int32Array(buf.buffer, buf.byteOffset, buf.byteLength >> 2));
 
@@ -1456,7 +1613,7 @@ class Glsl extends Words {
     if (m?.uniform) throw new CobolError(`${at.name} is set by the page. It can be read, not written.`, r.tok);
   }
   type(l) { return l.type; }
-  value(l) { return this.num(l.value?.v ?? 0, l.type === 'float'); }
+  value(l) { return l.scale ? this.num(scaled(l.value?.v ?? 0, l.scale), false) : this.num(l.value?.v ?? 0, l.type === 'float'); }
   count(l) { return dimsOf(l).reduce((a, b) => a * b, 1); }
   start(l) { const n = this.count(l), v = this.value(l); return dimsOf(l).length ? `${l.type}[${n}](${Array(n).fill(v).join(', ')})` : v; }
   array(buf) { const w = words(buf); return `int[${w.length}](${w.map(x => x === -2147483648 ? '(-2147483647 - 1)' : x).join(', ')})`; }
@@ -1468,7 +1625,8 @@ class Glsl extends Words {
   texture(root, ls) {
     root.id = 'tex_' + this.mangle(root.name);
     if (ls.length > 4) throw new CobolError(`${root.name} has more than four fields, and a texel has four.`, root.tok);
-    const isInt = ls[0].type === 'int';
+    const isInt = ls[0].type === 'int', v = ls.find(l => l.scale);
+    if (v) throw new CobolError(`${v.name} has decimals (V), and a texture holds COMP-1 or whole numbers. Use COMP-1 there.`, v.tok);
     ls.forEach((l, i) => { l.tex = root; l.chan = '.' + 'rgba'[i]; });
     if (!ls.some(l => l.read)) return null;
     return { decl: `uniform highp ${isInt ? 'i' : ''}sampler2D ${root.id};`, sampler: { name: root.name, id: root.id, int: isInt } };
@@ -1538,8 +1696,10 @@ class Glsl extends Words {
       } else if (written) {
         if (root.mem) throw new CobolError(`${root.name} holds text, so it can't be the position.`, root.tok);
         place ??= root;
+        const v = ls.find(l => l.scale);
+        if (v) throw new CobolError(`${v.name} has decimals (V), so it can't be the ${this.vertex ? 'position' : 'colour'}. Use COMP-1.`, v.tok);
         ls.forEach(l => { outs.push(l.type === 'int' ? `float(${this.id(l)})` : this.id(l)); decl.push(`${l.type} ${this.id(l)} = ${l.type === 'int' ? '0' : '0.0'};`); });
-      } else for (const l of ls) if (l.read) { decl.push(`uniform ${l.type} ${this.id(l)};`); uniforms.push({ name: l.name, id: this.id(l), type: l.type }); }
+      } else for (const l of ls) if (l.read) { decl.push(`uniform ${l.type} ${this.id(l)};`); uniforms.push({ name: l.name, id: this.id(l), type: l.type, ...(l.scale ? { scale: l.scale } : {}) }); }
     }
     for (const { root, fresh } of this.storage()) {
       if (root.section === 'LINKAGE' && !root.copy) continue;
@@ -1619,7 +1779,16 @@ class Glsl extends Words {
 class Js extends Words {
   intDecl = 'let'; boolDecl = 'let'; voidDecl = 'function';
   dialect(t) { return t.replace(/^(?:int|void) (\w+)\(([^)]*)\)/, (_, n, a) => `function ${n}(${a.replace(/int /g, '')})`).replace(/\bint (?=\w+ =)/g, 'let '); }
-  common = { ...this.common, cob_div: 'function cob_div(a, b) { return Math.trunc(a / b); }', cob_abs: 'const cob_abs = Math.abs;', cob_cut: 'function cob_cut(v, m) { return v % m; }' };
+  common = { ...this.common, cob_div: 'function cob_div(a, b) { return Math.trunc(a / b); }', cob_abs: 'const cob_abs = Math.abs;', cob_cut: 'function cob_cut(v, m) { return v % m; }',
+    cob_sdiv: 'function cob_sdiv(a, b) { return Math.trunc(a / b); }',
+    cob_mulcut: 'function cob_mulcut(x, y, m) { const ax = Math.abs(x), ay = Math.abs(y), hi = Math.trunc(ax / m), v = hi * ay + Math.trunc(((ax - hi * m) * ay) / m); return (x < 0) !== (y < 0) ? -v : v; }',
+    cob_divk: 'function cob_divk(a, b, k, m) { const ab = Math.abs(b); let q = Math.trunc(Math.abs(a) / ab), r = Math.abs(a) - q * ab; q %= m; for (let i = 0; i < k; i++) { r *= 10; const d = Math.trunc(r / ab); q = (q % (m / 10)) * 10 + d; r -= d * ab; } return (a < 0) !== (b < 0) ? -q : q; }',
+    cob_round: 'function cob_round(a, m) { const q = Math.trunc(a / m), r = a - q * m; return r * 2 >= m ? q + 1 : r * 2 <= -m ? q - 1 : q; }',
+    // A float to a decimal: GnuCOBOL cuts the binary fraction exactly, so 2.9, which is 2.8999..., is 2.89.
+    cob_fraw: 'function cob_fraw(x, m, s, r) { if (!(Math.abs(x) < 1e21)) return Math.trunc(x * m); const [a, b] = Math.abs(x).toFixed(100).split(\'.\'); let v = Number(a + b.slice(0, s)); if (r && b[s] >= \'5\') v++; return x < 0 ? -v : v; }',
+    // What the page put in L, as the whole number a decimal item holds.
+    cob_scaled: `const cob_scaled = ${scaled.toString().replace(/^function scaled/, 'function')};` };
+  intFn(f) { return { ABS: 'Math.abs', MIN: 'Math.min', MAX: 'Math.max' }[f] ?? this.help(null, f); }
   toFloat(s) { return s; }
   toInt(s) { return `Math.trunc(${s})`; }
   round(s) { return `Math.floor(${s} + 0.5)`; }
@@ -1635,17 +1804,19 @@ class Js extends Words {
       default: return `Math.${e.f.toLowerCase()}(${a.join(', ')})`;
     }
   }
+  // The page's numbers are in L. A decimal is kept as its digits while the program runs, and goes back to L as a number.
+  mine(s) { const root = rootOf(s); return (root.section === 'LINKAGE' && !root.copy) || root.external; }
   variable(s, subs) {
-    const root = rootOf(s), base = (root.section === 'LINKAGE' && !root.copy) || root.external ? 'L.' + this.id(s) : this.id(s);
+    const base = this.mine(s) ? (s.scale ? 'lk_' : 'L.') + this.id(s) : this.id(s);
     return subs.length ? `${base}[${this.index(s, subs)}]` : base;
   }
   reset(root) {
     if (root.redefines) return;
     if (root.mem) { this.line(`${root.mem.id}.set([${words(this.image(root))}]);`); return; }
-    for (const l of leaves(root)) if (l.type) this.line(dimsOf(l).length ? `${this.id(l)}.fill(${l.value?.v ?? 0});` : `${this.id(l)} = ${l.value?.v ?? 0};`);
+    for (const l of leaves(root)) if (l.type) { const v = l.scale ? scaled(l.value?.v ?? 0, l.scale) : l.value?.v ?? 0; this.line(dimsOf(l).length ? `${this.id(l)}.fill(${v});` : `${this.id(l)} = ${v};`); }
   }
   emit() {
-    const { ps, head } = this.units.at(-1), keep = [], link = [], dials = this.dials();
+    const { ps, head } = this.units.at(-1), keep = [], link = [], dials = this.dials(), enter = [], leave = [];
     for (const { root } of this.storage()) {
       const mine = (root.section === 'LINKAGE' && !root.copy) || root.external;
       if (root.mem) {
@@ -1655,9 +1826,15 @@ class Js extends Words {
       }
       for (const l of leaves(root)) {
         if (!l.type) continue;
-        const n = dimsOf(l).reduce((a, b) => a * b, 1), table = dimsOf(l).length > 0, v = this.num(l.value?.v ?? 0);
-        const fresh = `new ${l.type === 'int' ? 'Int32Array' : 'Float64Array'}(${n})`;
-        if (mine) link.push(`${this.id(l)}: ${table ? fresh : 0}`);
+        const n = dimsOf(l).reduce((a, b) => a * b, 1), table = dimsOf(l).length > 0, v = this.num(l.scale ? scaled(l.value?.v ?? 0, l.scale) : l.value?.v ?? 0);
+        const fresh = `new ${l.type === 'int' && !l.scale ? 'Int32Array' : 'Float64Array'}(${n})`;
+        if (mine && l.scale) {
+          const id = this.id(l), raw = `lk_${id}`, m = 10 ** l.scale, f = this.help(null, 'cob_scaled');
+          link.push(`${id}: ${table ? fresh : 0}`);
+          keep.push(table ? `const ${raw} = ${fresh};` : `let ${raw} = 0;`);
+          enter.push(table ? `for (let k = 0; k < ${n}; k++) ${raw}[k] = ${f}(L.${id}[k], ${l.scale});` : `${raw} = ${f}(L.${id}, ${l.scale});`);
+          leave.push(table ? `for (let k = 0; k < ${n}; k++) L.${id}[k] = ${raw}[k] / ${m};` : `L.${id} = ${raw} / ${m};`);
+        } else if (mine) link.push(`${this.id(l)}: ${table ? fresh : 0}`);
         else keep.push(table ? `const ${this.id(l)} = ${fresh}${v !== '0' ? `.fill(${v})` : ''};` : `let ${this.id(l)} = ${v};`);
       }
     }
@@ -1672,7 +1849,7 @@ class Js extends Words {
       ...[...(this.powers ?? [])].map(n => wholePower(n, 'function ', '')),
       ...[...this.literals.values()].map(m => `const ${m.id} = new Int32Array([${words(m.bytes)}]);`),
       ...keep, ...this.helpers.values(), `const L = { ${link.join(', ')} };`, ...body,
-      `function RUN() { ${fresh.join(' ')} ${this.fnName(head.first)}(); }`, 'return { L, RUN };'].join('\n');
+      `function RUN() { ${[...fresh, ...enter].join(' ')} ${this.fnName(head.first)}();${leave.length ? ' ' + leave.join(' ') : ''} }`, 'return { L, RUN };'].join('\n');
     return { code, dials };
   }
 }
@@ -1732,6 +1909,22 @@ static inline void cob_fill(unsigned char *d, long long dn, unsigned char c) { i
 static inline long long cob_minll(long long a, long long b) { return a < b ? a : b; }
 static inline long long cob_maxll(long long a, long long b) { return a > b ? a : b; }
 static inline double cob_mod(double a, double b) { return a - b * floor(a / b); }
+/* Decimals are whole numbers: cut toward zero, round half away from zero, and a double cut as GnuCOBOL cuts it. */
+static inline long long cob_sdiv(long long a, long long b) { return a / b; }
+static inline long long cob_cut(long long v, long long m) { return v % m; }
+static inline long long cob_round(long long a, long long m) { long long q = a / m, r = a - q * m; return r * 2 >= m ? q + 1 : r * 2 <= -m ? q - 1 : q; }
+static inline long long cob_mulcut(long long x, long long y, long long m) { long long ax = llabs(x), ay = llabs(y), hi = ax / m, v = hi * ay + ((ax - hi * m) * ay) / m; return (x < 0) != (y < 0) ? -v : v; }
+static inline long long cob_divk(long long a, long long b, int k, long long m) { long long ab = llabs(b), q = llabs(a) / ab % m, r = llabs(a) - llabs(a) / ab * ab; for (int i = 0; i < k; i++) { r *= 10; long long d = r / ab; q = q % (m / 10) * 10 + d; r -= d * ab; } return (a < 0) != (b < 0) ? -q : q; }
+static inline long long cob_fraw(double x, double m, int s, int r) {
+  char b[400]; long long v = 0; const char *p = b;
+  if (!(fabs(x) < 1e18)) return (long long)(x * m);
+  snprintf(b, sizeof b, "%.80f", fabs(x));
+  for (; *p && *p != '.'; p++) v = v * 10 + (*p - '0');
+  if (*p == '.') p++;
+  for (int k = 0; k < s; k++) v = v * 10 + (*p ? *p++ - '0' : 0);
+  if (r && *p >= '5') v++;
+  return x < 0 ? -v : v;
+}
 static void cob_stop(void) { fflush(stdout); exit(0); }
 typedef void (*cob_fn)(void);`;
 
@@ -1742,6 +1935,9 @@ const cstr = v => '"' + [...v].map(ch => {
 
 class C extends Backend {
   intDecl = 'long long'; boolDecl = 'int';
+  limit = 9223372036854775807; room = 'a CPU\'s whole numbers hold 18';
+  intFn(f) { return { ABS: 'llabs', MIN: 'cob_minll', MAX: 'cob_maxll' }[f] ?? f; }
+  raw(r) { return `((long long)${this.load(r)})`; }
   toFloat(s) { return `((double)${s})`; }
   toInt(s) { return `((long long)(${s}))`; }
   round(s) { return `((long long)floor(${s} + 0.5))`; }
@@ -1849,6 +2045,7 @@ class C extends Backend {
   ex(e, want) {
     if (e.k === 'ref') {
       const f = isFloat(e), v = `((${f ? 'double' : 'long long'})${this.load(e)})`;
+      if (e.sym.scale) return `(${v} / ${this.num(10 ** e.sym.scale, true)})`;
       return want && !f ? `((double)${v})` : v;
     }
     return super.ex(e, want);
@@ -1977,7 +2174,7 @@ class C extends Backend {
           else this.line(`cob_mv(${ref}, ${x.size}, (const unsigned char *)${cstr(v.v)}, ${v.v.length});`);
         } else {
           if (v.k === 'str') throw new CobolError(`${x.name} is a number, and its VALUE is text.`, x.tok);
-          if (v.v) this.line(`*(${this.ctype(x)} *)(${ref}) = ${this.num(v.v, x.type === 'float')};`);
+          if (v.v) this.line(`*(${this.ctype(x)} *)(${ref}) = ${x.scale ? this.num(scaled(v.v, x.scale), false) : this.num(v.v, x.type === 'float')};`);
           else if (mode !== 'value') this.line(`memset(${ref}, 0, ${x.size});`);
         }
         return true;
@@ -2081,7 +2278,7 @@ export function compile(source, { books = {}, programs = {}, target = 'glsl', fi
   const r = be.emit(file);
   // The LINKAGE SECTION as the caller has to fill it: a table's last dimension is the texture's width.
   const linkage = ps.roots.filter(s => s.section === 'LINKAGE').map(s => ({ name: s.name, id: be.id(s), ...(s.mem ? { size: s.mem.size } : {}),
-    fields: leaves(s).map(l => ({ name: l.name, id: be.id(l), type: l.type, dims: ps.dims(l), ...(s.mem ? { at: l.at, bytes: l.size, usage: l.usage, digits: l.digits, signed: l.signed, steps: steps(l) } : {}) })) }));
+    fields: leaves(s).map(l => ({ name: l.name, id: be.id(l), type: l.type, dims: ps.dims(l), ...(l.scale ? { scale: l.scale } : {}), ...(s.mem ? { at: l.at, bytes: l.size, usage: l.usage, digits: l.digits, signed: l.signed, steps: steps(l) } : {}) })) }));
   return { ...r, linkage, program: head.name, copied: [...used.keys()], called: [...new Set([...(be.linked?.values() ?? [])].map(p => p.head.name))], lines: source.trimEnd().split('\n').length, paragraphs, ms: performance.now() - t0 };
 }
 const steps = l => { const d = []; for (let a = l; a; a = a.parent) if (a.occurs) d.unshift(a.size); return d; };
@@ -2093,7 +2290,7 @@ export function withDial(source, dial, value) {
   if (!/^-?\s*[\d.]+$/.test(old)) throw new Error(`${dial.name} isn't on line ${dial.line} of this source. Compile it again.`);
   if (!Number.isFinite(value)) throw new Error(`${value} isn't a number.`);
   const room = 72 - (at.trimEnd().length - dial.length);
-  let text = dial.type === 'int' ? String(Math.round(value)) : null;
+  let text = dial.scale ? decimalText(scaled(value, dial.scale), dial.scale) : dial.type === 'int' ? String(Math.round(value)) : null;
   for (let digits = 4; text === null || (text.length > room && digits >= 0); digits--) {
     if (dial.type === 'int') break;
     text = value.toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '').replace(/^-0$/, '0');

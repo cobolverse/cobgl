@@ -47,7 +47,7 @@ const { code, uniforms, samplers } = compile(source, { books: { SPACE: copybookT
 You get back `code`, `program` (the PROGRAM-ID), `linkage`, `copied`, `lines`, `paragraphs` and `ms`. `linkage`
 is every 01 in the LINKAGE SECTION, `{ name, fields: [{ name, id, type, dims }] }`, which is what you need to size a
 texture or to pass one program's records to another. For GLSL there are
-also `uniforms` (`{ name, id, type }`) and `samplers` (`{ name, id, int }`): `name` is the COBOL name, `id` is
+also `uniforms` (`{ name, id, type }`, and `scale` for a decimal) and `samplers` (`{ name, id, int }`): `name` is the COBOL name, `id` is
 the one to look up in the shader. There are `dials`, `{ name, id, type, value, min, max, line, col, file, program }`,
 and what a page needs to keep a program's storage: `state`, `externals` and, for a vertex program, `passes`. A mistake in the COBOL throws a `CobolError` with a `line` and a `file`.
 
@@ -135,14 +135,43 @@ and 88, `COPY ... REPLACING`, `COMPUTE`, `MOVE`, `ADD`, `SUBTRACT`, `MULTIPLY`, 
 and most numeric intrinsic functions.
 
 It also reads `PIC X`, `REDEFINES`, `NAME(start:length)`, `FUNCTION ORD` and `LENGTH`, and `DISPLAY`, `COMP`, `COMP-3` and `COMP-5` numbers of up
-to nine digits. A record that has text or a `REDEFINES` in it is laid out byte for byte as GnuCOBOL lays it out.
+to nine digits, with or without decimals (`PIC S9(5)V99`, see [Decimals](#decimals)). A record that has text or a `REDEFINES` in it is laid out byte for byte as GnuCOBOL lays it out.
 
 `DRAW-TEXT` comes with cobgl. `CALL "DRAW-TEXT" USING text SPOT INK` says whether there is ink at a place in a line of text:
 `SPOT` is two `COMP-1` items, how many characters from the left and how far up the line from 0 to 1, and `INK` comes back 1 or 0.
 Text in `PIC X ANY LENGTH` is as long as what the caller passes.
 
-On a GPU it doesn't do fixed-point decimals (`V`), files, `GO TO` or recursion. Anything outside the
+On a GPU it doesn't do files, `GO TO` or recursion. Anything outside the
 subset is an error with a line number, never silently wrong code.
+
+## Decimals
+
+`PIC S9(5)V99` is exact, on a GPU too. A decimal item holds its digits as a whole number, 12.34 as 1234, in
+the bytes GnuCOBOL would give it, and arithmetic on decimals is whole-number arithmetic, so a sum of money comes
+out to the cent and matches GnuCOBOL's.
+
+| | |
+|---|---|
+| `COMPUTE`, `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE`, `GIVING`, `CORRESPONDING` | exact. What doesn't fit the answer's decimals is cut, as COBOL cuts it |
+| `ROUNDED` | half away from zero: -2.525 is -2.53 |
+| `DIVIDE`, and `COMPUTE X = A / B` | exact to the answer's decimals. Dividing by zero leaves the answer as it was, as GnuCOBOL does |
+| `IF`, `EVALUATE`, level 88s, `PERFORM VARYING` | compare exactly, at the same number of decimals |
+| `MOVE` between decimals, whole numbers and `COMP-1` | a float is cut as GnuCOBOL cuts it: 2.9 is 2.8999... in binary, so it is 2.89 in `PIC 9V99`. A GPU's floats are single precision, and its 2.9 is 2.9000001, so there it is 2.90 |
+| `ABS`, `MIN`, `MAX`, a whole power such as `** 2` | exact. Other functions work in floats |
+| `VALUE 12.34`, `VALUE .5`, `78 RATE VALUE 0.0875` | the digits as written |
+
+A GPU's whole numbers have 32 bits, so every number on the way to an answer has to fit in nine digits
+(up to 2,147,483,647). The JavaScript target keeps to the same limit, so that it is the same program, and the
+C target has 18 digits. cobgl works out from the PICs how big each number can get, and says on which line it
+wouldn't fit. Two things get help: a product whose decimals are mostly dropped, such as a price times a rate,
+and a division, which goes a digit at a time, so only the answer has to fit. A division inside a bigger
+expression, as in `A / B + C`, is an error, because GnuCOBOL works that out to more decimals than nine digits hold:
+divide first, then add.
+
+A decimal can't be moved to or from text, which GnuCOBOL refuses too, or be a texture or the colour, which are
+`COMP-1`. From the page it is a number: the stage scales a `LINKAGE` decimal, a dial and a record of bytes for
+you, and with `target: 'js'`, `L.PRICE = 2.35` is 2.35. `uniforms` and `dials` say how many decimals with `scale`,
+and `scaled(2.35, 2)` from `cobgl.js` is the 235 that the item holds.
 
 ## The C target
 
@@ -161,16 +190,16 @@ On top of the GPU subset it reads:
 | `INSPECT ... CONVERTING`, `DISPLAY`, `STOP RUN` | what they say |
 | `PROCEDURE DIVISION USING` | a subprogram with GnuCOBOL's calling convention, so GnuCOBOL can `CALL` it |
 
-Paragraphs run one after another, as COBOL's do, and `WORKING-STORAGE` is ordinary storage. It doesn't yet do
-numbers in `DISPLAY` form, big-endian `COMP`, `DISPLAY` of a number, `STRING`, `GO TO` or files; those are
+Paragraphs run one after another, as COBOL's do, and `WORKING-STORAGE` is ordinary storage. [Decimals](#decimals)
+work in `COMP-5`. It doesn't yet do numbers in `DISPLAY` form, big-endian `COMP`, `DISPLAY` of a number, `STRING`, `GO TO` or files; those are
 errors with a line number. It is the compiler behind an HTCPCP coffee pot written in COBOL, an HTTP server
 whose answers match GnuCOBOL's byte for byte.
 
 ## How do we know it's right?
 
-GnuCOBOL says so. [`test/language.cob`](test/language.cob), [`test/bytes.cob`](test/bytes.cob) and [`test/calls.cob`](test/calls.cob)
-use what is listed above, and the answers have to match GnuCOBOL's. That compares the JavaScript back end, which shares everything
-but the last step with the GLSL one. Then Chrome's WebGL 2 runs the same three programs as shaders, and the answers have to match
+GnuCOBOL says so. [`test/language.cob`](test/language.cob), [`test/bytes.cob`](test/bytes.cob), [`test/calls.cob`](test/calls.cob)
+and [`test/decimals.cob`](test/decimals.cob) use what is listed above, and the answers have to match GnuCOBOL's. That compares the JavaScript back end, which shares everything
+but the last step with the GLSL one. Then Chrome's WebGL 2 runs the same four programs as shaders, and the answers have to match
 again. The GLSL also goes through Khronos's validator.
 
 The C target is held to GnuCOBOL twice: [`test/text.cob`](test/text.cob) has to print what GnuCOBOL prints,

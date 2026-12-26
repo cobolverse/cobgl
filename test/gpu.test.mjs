@@ -63,7 +63,7 @@ const PICTURE = name => `01 ${name}.
          15 ${name}-B COMP-1.`;
 
 // A GPU's SIN may be off by 1 in 2048, and Chrome's software one takes some of that.
-for (const [f, programs, slack] of [['language.cob', {}, 5e-4], ['bytes.cob', {}, 1e-6], ['calls.cob', called, 1e-6]]) {
+for (const [f, programs, slack] of [['language.cob', {}, 5e-4], ['bytes.cob', {}, 1e-6], ['calls.cob', called, 1e-6], ['decimals.cob', {}, 1e-6]]) {
   test(`${f} gives the same answers on a GPU`, { skip }, async () => {
     const source = file(f), js = compile(source, { target: 'js', programs });
     const wrapper = pixel({ local: '01 ANSWERS.\n   05 ANS COMP-2 OCCURS 60 TIMES.', link: '01 INPUTS.\n   05 A COMP-2.\n   05 B COMP-2.',
@@ -169,6 +169,16 @@ test('the page fills LINKAGE: numbers, text and tables', { skip }, async () => {
   }, pixel({ link: '01 LYRIC PIC X(4).\n01 LINES-IN.\n   05 LINE-IN OCCURS 2 TIMES.\n      10 LINE-TEXT PIC X(3).\n   05 COUNTED PIC S9(5) COMP-3.\n01 HOW PIC S9(9) COMP-5.\n01 LEVELS.\n   05 LEVEL COMP-1 OCCURS 3 TIMES.',
     body: '    COMPUTE R = FUNCTION ORD(LYRIC(1:1)) + COUNTED * 100\n              + LEVEL(HOW) * 10000\n    IF LYRIC = "B" AND LINE-TEXT(2) = "C"\n        ADD 0.5 TO R\n    END-IF' }));
   assert.deepEqual(got, [67 + 4200 + 40000, 67 + 4200 + 40000 + 0.5]);
+});
+
+test('the page gives decimals as numbers, and a dial of decimals turns', { skip }, async () => {
+  const got = await page.evaluate(src => {
+    const s = stage(1, 1), made = must(s.edit(src));
+    s.frame({ PRICE: 2.25, 'PRICE-SHOWN': -1.5 }); const a = red(s)[0];
+    s.turn('RATE', 0.75); s.frame(); return [a, red(s)[0], made.dials[0].scale];
+  }, pixel({ ws: '01 RATE PIC SV99 COMP-5 VALUE .25.', link: '01 PRICE PIC S9(3)V99 COMP-5.\n01 PRICES-IN.\n   05 PRICE-NAME PIC X(2).\n   05 PRICE-SHOWN PIC S9(3)V99.',
+    body: '    COMPUTE R = PRICE + PRICE-SHOWN * 100 + RATE' }));
+  assert.deepEqual(got, [2.25 - 150 + 0.25, 2.25 - 150 + 0.75, 2]);
 });
 
 test('a VALUE is a dial: changing it compiles nothing, and a mistake keeps the last picture', { skip }, async () => {
