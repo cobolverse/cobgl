@@ -1601,6 +1601,21 @@ class Glsl extends Words {
     }
     return subs.length ? `${this.id(s)}[${this.index(s, subs)}]` : this.id(s);
   }
+  // A MOVE of one whole texel (a group of a texture's fields, with every subscript given) to a group of the
+  // same numbers reads the texel once, where moving the fields one at a time would read it once for each.
+  move(e, t, tok) {
+    const a = e.k === 'ref' ? e : null, x = a?.sym.kids.length ? leaves(a.sym) : null;
+    if (x && x.length > 1 && t.sym.kids.length && !t.subs.length && !this.isText(t) && x.every(l => l.tex && l.tex === x[0].tex && dimsOf(l).length === a.subs.length)) {
+      const y = leaves(t.sym);
+      if (y.length === x.length && y.every((l, i) => l.type === x[i].type && !l.scale && !dimsOf(l).length && !l.tex)) {
+        y.forEach(l => this.checkWrite({ k: 'ref', sym: l, subs: [], tok }));
+        const texel = `texel_${this.texels = (this.texels ?? 0) + 1}`;
+        this.line(`{ ${x[0].type === 'int' ? 'ivec4' : 'vec4'} ${texel} = ${this.variable({ ...x[0], chan: '' }, a.subs)}; ${y.map((l, i) => `${this.id(l)} = ${texel}${x[i].chan};`).join(' ')} }`);
+        return;
+      }
+    }
+    return super.move(e, t, tok);
+  }
   checkWrite(r) {
     super.checkWrite(r);
     const s = real(r.sym), m = this.inBytes(r.sym), root = m ? m.root : rootOf(s), at = m ? r.sym : s;

@@ -58,6 +58,14 @@ test('linkage becomes uniforms, the fragment coordinate and the colour', () => {
   assert.deepEqual(r.samplers, []);
 });
 
+test('a MOVE of one whole texel reads it once', () => {
+  const r = compile(pixel({ link: TABLE, local: '01 TWO.\n   05 T-R COMP-1.\n   05 T-G COMP-1.', body: '    MOVE SPOT-X(I + 1, 2) TO TWO\n    COMPUTE R = T-R + T-G' }));
+  assert.equal(r.code.match(/texelFetch/g).length, 1);
+  assert.match(r.code, /vec4 texel_1 = texelFetch\(tex_PICTURE_IN, ivec2\(2 - 1, I \+ 1 - 1\), 0\); T_R = texel_1\.r; T_G = texel_1\.g;/); valid(r.code);
+  // A texel to a group laid out another way is still an error.
+  assert.throws(() => compile(pixel({ link: TABLE, local: '01 TWO.\n   05 T-R COMP-1.', body: '    MOVE SPOT-X(1, 2) TO TWO' })), /laid out differently/);
+});
+
 test('a table in LINKAGE is a texture, and its fields are channels', () => {
   const r = compile(pixel({ link: TABLE, body: '    COMPUTE R = RED(2, 3) + GREEN(I + 1, 1)' }));
   assert.deepEqual(r.samplers.map(s => s.name), ['PICTURE-IN']);

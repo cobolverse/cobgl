@@ -280,3 +280,13 @@ test('hold() sends a table to the GPU once, and again only when it is a new arra
   }, pixel({ link: '01 LEVELS.\n   05 LEVEL COMP-1 OCCURS 2 TIMES.', body: '    MOVE LEVEL(1) TO R' }));
   assert.deepEqual(got, [5, 5, 8, 3]);
 });
+
+test('a MOVE of a whole texel gives the same numbers as its fields one at a time', { skip }, async () => {
+  const got = await page.evaluate(src => {
+    const s = stage(1, 1); must(s.edit(src));
+    s.frame({ LEVELS: [1, 2, 3, 4, 5, 6, 7, 8] }); return red(s)[0];
+  }, pixel({ local: '01 TEXEL-IN.\n   05 T-A COMP-1.\n   05 T-B COMP-1.\n   05 T-C COMP-1.\n   05 T-D COMP-1.',
+    link: '01 LEVELS.\n   05 LEVEL OCCURS 2 TIMES.\n      10 L-A COMP-1.\n      10 L-B COMP-1.\n      10 L-C COMP-1.\n      10 L-D COMP-1.',
+    body: '    MOVE LEVEL(2) TO TEXEL-IN\n    COMPUTE R = T-A * 1000 + T-B * 100 + T-C * 10 + T-D' }));
+  assert.equal(got, 5678);
+});
