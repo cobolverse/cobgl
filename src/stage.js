@@ -27,12 +27,12 @@ export function bytesOf(value, fields = 4, texels = Math.ceil(value.length / fie
   return out;
 }
 
-export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Math.min(globalThis.devicePixelRatio ?? 1, 2), size = null, fullPrecision = false, compact = true, direct = false } = {}) {
-  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Math.min(globalThis.devicePixelRatio ?? 1, 2), size = null, fullPrecision = false, compact = true, direct = false, antialias = false } = {}) {
+  const gl = canvas.getContext('webgl2', { antialias, alpha: false });
   if (!gl) throw new Error('This browser has no WebGL 2, so there is no GPU to run COBOL on.');
   // A canvas keeps the context it was first asked for. If the page asked first, with antialiasing on, every frame
   // drawn straight on it is multisampled: say so, as it can cost more than all the COBOL.
-  if (gl.getContextAttributes?.()?.antialias) console.warn('cobgl: this canvas already had a WebGL context with antialias on, so the stage draws on it antialiased. Call getContext on another canvas to test for WebGL 2.');
+  if (!antialias && gl.getContextAttributes?.()?.antialias) console.warn('cobgl: this canvas already had a WebGL context with antialias on, so the stage draws on it antialiased. Call getContext on another canvas to test for WebGL 2.');
   let passes = [], given = [], show, format, width = 0, height = 0, scale = 1, lost = false;
   let built, pictures, externals, tables, empty, elements, state, straight = false, wentStraight = false;
   const turned = new Map();           // dials set by hand

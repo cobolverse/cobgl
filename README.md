@@ -82,6 +82,8 @@ stage.frame({ CLOCK: seconds, LYRIC: 'HELLO', SPECTRUM: levels });
 every table as 32-bit floats), and `direct: true`: the passes to the screen draw straight on the canvas, with no
 picture to copy at the end, unless one keeps `WORKING-STORAGE` or an `EXTERNAL` record, has another `scale`, or
 anything reads the screen. `stage.read()` then reads the canvas, so it has to come in the same task as the frame.
+With `direct`, `antialias: true` asks the browser for a multisampled canvas, so the edges of what the passes draw
+on the screen are smooth; a picture drawn to and then shown is never multisampled.
 
 A pass changes only the GL state that differs from the pass before it: the program, the textures, the uniforms, the
 depth test, culling and blending.
