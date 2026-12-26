@@ -161,7 +161,7 @@ button.primary:hover { filter: brightness(1.08); }
 #code-text .num { color: #8fd0ff; }
 #code-text .str { color: #9fe3b4; }
 
-#sorry { position: fixed; left: 50%; top: calc(var(--pad) + 52px); transform: translateX(-50%); z-index: 6; max-width: min(560px, calc(100% - 2 * var(--pad))); margin: 0;
+#sorry { position: fixed; left: 50%; top: calc(var(--pad) + 52px); transform: translateX(-50%); z-index: 4; max-width: min(560px, calc(100% - 2 * var(--pad))); margin: 0;
   padding: 10px 16px; border-radius: 10px; background: rgba(60, 14, 14, .85); border: 1px solid rgba(255,120,120,.35); font-size: 14px; }
 .noscript { position: fixed; inset: auto 0 40% 0; text-align: center; padding: 0 20px; }
 
