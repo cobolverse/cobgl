@@ -1881,7 +1881,10 @@ class Js extends Words {
 // convention (PROGRAM-ID LANGUAGE-TEST is the C function LANGUAGE__TEST), and
 // any other is a main program.
 
-const C_PRELUDE = `#include <stdint.h>
+const C_PRELUDE = `#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1941,6 +1944,15 @@ static inline long long cob_fraw(double x, double m, int s, int r) {
   return x < 0 ? -v : v;
 }
 static void cob_stop(void) { fflush(stdout); exit(0); }
+/* The first byte c at p or after it; the caller knows there is one. */
+static inline const unsigned char *cob_scan(const unsigned char *p, int c) {
+#ifdef __GLIBC__
+  return (const unsigned char *)rawmemchr(p, c);
+#else
+  while (*p != (unsigned char)c) p++;
+  return p;
+#endif
+}
 typedef void (*cob_fn)(void);`;
 
 const cstr = v => '"' + [...v].map(ch => {
@@ -2056,6 +2068,54 @@ class C extends Backend {
     const s = r.sym;
     if (r.rm || s.kids.length || s.type === 'alnum') throw new CobolError(`${r.rm ? `${s.name}(start:length)` : s.name} is text, not a number.`, r.tok);
     return `(*(${this.ctype(s)} *)${this.addr(r)})`;
+  }
+  // PERFORM UNTIL T(V:1) = C ADD 1 TO V END-PERFORM, a scan for a byte
+  // that the program knows is there (often one it put after the data), is
+  // a call of the C library, which looks at many bytes at a time.
+  loop(s) {
+    const scan = this.scan(s);
+    if (!scan) return super.loop(s);
+    const n = this.tmp = (this.tmp ?? 0) + 1, v = scan.v;
+    this.line(`{ const unsigned char *cob_p${n} = ${scan.at};`);
+    this.line(`  ${v} = ((long long)${v}) + (cob_scan(cob_p${n}, ${scan.byte}) - cob_p${n}); }`);
+  }
+  scan(s) {
+    if (s.times || s.v || s.after || s.body.length !== 1) return null;
+    const b = s.body[0], c = s.until, one = e => e && e.k === 'num' && e.int && e.v === 1 && !e.fig;
+    if (b.k !== 'acc' || b.op !== '+' || b.to.length !== 1 || b.to[0].rounded || !one(b.e)) return null;
+    const t0 = b.to[0], v = t0.sym, root = rootOf(v);
+    if (t0.subs.length || t0.rm || v.kids.length || v.type !== 'int' || v.scale || ![1, 2, 4, 8].includes(v.size)) return null;
+    if (root.section === 'LINKAGE' || !root.base) return null;
+    for (let a = v; a; a = a.parent) if (a.occurs) return null;
+    if (c.k !== 'rel' || c.op !== '==') return null;
+    const isV = e => e && e.k === 'ref' && e.sym === v && !e.subs.length && !e.rm;
+    const mentions = e => { const w = x => !!x && typeof x === 'object' && (Array.isArray(x) ? x.some(w) : x.k === 'ref' && x.sym === v ? true : Object.entries(x).some(([key, y]) => key !== 'tok' && key !== 'sym' && key !== 'c' && w(y))); return w(e); };
+    // What the loop reads, besides V itself, must lie outside V's record, so that stepping V changes nothing else.
+    const refs = [];
+    const see = e => {
+      if (!e || typeof e !== 'object') return;
+      if (Array.isArray(e)) return e.forEach(see);
+      if (e.k === 'ref' && e.sym) { if (!isV(e)) refs.push(e); see(e.subs); if (e.rm) { see(e.rm.start); see(e.rm.len); } return; }
+      for (const [key, x] of Object.entries(e)) if (key !== 'tok' && key !== 'sym' && key !== 'c') see(x);
+    };
+    see(c);
+    const [lo, hi] = [root.off, root.off + root.span];
+    for (const r of refs) {
+      const q = rootOf(r.sym);
+      if (r.sym === v || q.section === 'LINKAGE' || !q.base) return null;
+      if (q.base === root.base && q.off < hi && lo < q.off + q.span) return null;
+    }
+    for (const [t, ch] of [[c.a, c.b], [c.b, c.a]]) {
+      if (!t || t.k !== 'ref' || !t.rm || !isV(t.rm.start) || !one(t.rm.len)) continue;
+      if (t.sym.type !== 'alnum' && !t.sym.kids.length) continue;
+      if (mentions(t.subs) || mentions(ch)) continue;
+      this.tok = s.tok;
+      const x = this.text(ch, 'In this comparison');
+      const byte = x.fig ?? (x.cn === 1 ? (x.byte ?? `${x.p}[0]`) : null);
+      if (byte === null) continue;
+      return { at: this.addr(t), byte, v: this.load(t0) };
+    }
+    return null;
   }
   ex(e, want) {
     if (e.k === 'ref') {
