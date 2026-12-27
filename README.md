@@ -204,6 +204,10 @@ On top of the GPU subset it reads:
 | `INSPECT ... CONVERTING`, `DISPLAY`, `STOP RUN` | what they say |
 | `PROCEDURE DIVISION USING` | a subprogram with GnuCOBOL's calling convention, so GnuCOBOL can `CALL` it |
 
+A scan that steps a subscript one byte at a time until it finds one byte, `PERFORM UNTIL T(I:1) = C` with
+`ADD 1 TO I` and nothing else, becomes one call of the C library's byte search (`rawmemchr` with glibc),
+which looks at many bytes at a time. That is left a plain loop when `I` shares a record with `T` or `C`.
+
 Paragraphs run one after another, as COBOL's do, and `WORKING-STORAGE` is ordinary storage. [Decimals](#decimals)
 work in `COMP-5`. It doesn't yet do numbers in `DISPLAY` form, big-endian `COMP`, `DISPLAY` of a number, `STRING`, `GO TO` or files; those are
 errors with a line number. It is the compiler behind an HTCPCP coffee pot written in COBOL, an HTTP server

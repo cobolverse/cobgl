@@ -34,6 +34,12 @@
           05 BYTE-X           PIC X.
        01 BYTE-N REDEFINES BYTE-GRP BINARY-CHAR UNSIGNED.
        01 C-STRING            PIC X(16) VALUE X"6869207468657265000000".
+       01 SCAN-TEXT           PIC X(24)
+                              VALUE "GET /pot-3 HTTP/1.1;x".
+       01 STOP-BYTE           PIC X VALUE ";".
+       01 SCAN-REC.
+          05 SR-AT            BINARY-LONG VALUE 1.
+          05 SR-TEXT          PIC X(8) VALUE "abc!def".
        PROCEDURE DIVISION.
        FIRST-PARA.
            DISPLAY "[" GREETING "]"
@@ -59,6 +65,7 @@
            PERFORM COMPARE-THINGS
            PERFORM BYTES-AND-CALLS
            PERFORM CHOOSE
+           PERFORM SCANS
            DISPLAY "the end" WITH NO ADVANCING
            DISPLAY "."
            STOP RUN.
@@ -155,6 +162,40 @@
            END-IF
            PERFORM EARLY-OUT
            DISPLAY "after early-out".
+
+      * a byte at a time until the byte at the subscript is one byte
+       SCANS.
+           MOVE 1 TO N
+           PERFORM UNTIL SCAN-TEXT(N:1) = SPACE
+               ADD 1 TO N
+           END-PERFORM
+           MOVE N TO K
+           PERFORM UNTIL SCAN-TEXT(K:1) = STOP-BYTE
+               ADD 1 TO K
+           END-PERFORM
+           MOVE K TO LEN
+           PERFORM UNTIL "x" = SCAN-TEXT(LEN:1)
+               ADD 1 TO LEN
+           END-PERFORM
+           IF N = 4 AND K = 20 AND LEN = 21
+               DISPLAY "scans stop at the byte"
+           END-IF
+      *    on the byte already: no step
+           PERFORM UNTIL SCAN-TEXT(N:1) = " "
+               ADD 1 TO N
+           END-PERFORM
+           MOVE 2 TO K
+           MOVE 1 TO LEN
+           PERFORM UNTIL COLOUR(K)(LEN:1) = "e"
+               ADD 1 TO LEN
+           END-PERFORM
+      *    the subscript shares its record with the text
+           PERFORM UNTIL SR-TEXT(SR-AT:1) = "!"
+               ADD 1 TO SR-AT
+           END-PERFORM
+           IF N = 4 AND LEN = 3 AND SR-AT = 4
+               DISPLAY "scans in a table and in one record"
+           END-IF.
 
        EARLY-OUT.
            IF N > 0

@@ -58,3 +58,31 @@ test('the C target is plain C that a compiler takes without a warning', { skip: 
   }
   fs.rmSync(dir, { recursive: true });
 });
+
+test('a scan for one byte is a call of the C library, unless its subscript shares a record with what it reads', () => {
+  const code = compile(fs.readFileSync(here('text.cob'), 'utf8'), { target: 'c', file: 'text.cob' }).code;
+  assert.equal(code.match(/cob_scan\(cob_p\d+, /g).length, 5);
+  // SR-AT is in SCAN-REC with SR-TEXT, so stepping it is left as a loop.
+  const scans = compile(`       IDENTIFICATION DIVISION.
+       PROGRAM-ID. S.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 R.
+          05 AT-X BINARY-LONG VALUE 1.
+          05 T    PIC X(8) VALUE "ab!".
+       01 V BINARY-LONG VALUE 1.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           PERFORM UNTIL T(AT-X:1) = "!"
+               ADD 1 TO AT-X
+           END-PERFORM
+           PERFORM UNTIL T(V:1) = "!" OR V > 8
+               ADD 1 TO V
+           END-PERFORM
+           PERFORM UNTIL T(V:1) = "!"
+               ADD 2 TO V
+           END-PERFORM
+           STOP RUN.
+`, { target: 'c', file: 's.cob' }).code;
+  assert.doesNotMatch(scans, /cob_scan\(cob_p/);
+});
