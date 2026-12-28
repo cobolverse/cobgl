@@ -149,7 +149,10 @@ and 88, `COPY ... REPLACING`, `COMPUTE`, `MOVE`, `ADD`, `SUBTRACT`, `MULTIPLY`, 
 and most numeric intrinsic functions.
 
 It also reads `PIC X`, `REDEFINES`, `NAME(start:length)`, `FUNCTION ORD` and `LENGTH`, and `DISPLAY`, `COMP`, `COMP-3` and `COMP-5` numbers of up
-to nine digits, with or without decimals (`PIC S9(5)V99`, see [Decimals](#decimals)). A record that has text or a `REDEFINES` in it is laid out byte for byte as GnuCOBOL lays it out.
+to nine digits, with or without decimals (`PIC S9(5)V99`, see [Decimals](#decimals)). A number MOVEd or COMPUTEd into an edited picture,
+such as `PIC ZZ,ZZ9.99-`, `$$$,$$9.99`, `***9.99`, `9(3)CR` or `99/99/99`, is written for showing: `Z` and `*`
+for leading zeros, `, B 0 /` put in, signs and `$` fixed or floating, `CR`, `DB`, and `V`. The picture is
+text from then on, so `DRAW-TEXT` can draw it. A float is cut as it is cut into a decimal (see [Decimals](#decimals)), and keeps its sign when what is kept of it is zero, as `0.00-`. GnuCOBOL's own MOVE of a float into an edited picture doesn't always do that: 0.1 can come out as 0.09, and a float with more digits than the picture can come out otherwise too. Where the two have to agree, MOVE the float to a decimal first. That is on the GPU and in JavaScript; the C target doesn't do it yet. A record that has text or a `REDEFINES` in it is laid out byte for byte as GnuCOBOL lays it out.
 
 `DRAW-TEXT` comes with cobgl. `CALL "DRAW-TEXT" USING text SPOT INK` says whether there is ink at a place in a line of text:
 `SPOT` is two `COMP-1` items, how many characters from the left and how far up the line from 0 to 1, and `INK` comes back 1 or 0.

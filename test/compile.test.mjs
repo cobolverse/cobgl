@@ -288,3 +288,27 @@ test('the command line', () => {
   assert.equal(bad.status, 1); assert.match(bad.stderr, /driver\.cob:\d+: /);
   assert.equal(run().status, 2); assert.equal(run('nowhere.cob').status, 2);
 });
+
+test('a number MOVEd to an edited picture is written for showing, and the picture is text', () => {
+  const pics = ['ZZ,ZZ9.99-', '$$$,$$9.99', '9(3)CR', '-(5)9', 'ZZZ.ZZ', '***,**9.99', '99/99/99', '+++9', '$ZZ9V99'];
+  const js = new Function(compile(card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. T.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 SHOWN.
+${pics.map((p, i) => `   05 E${i} PIC ${p}.`).join('\n')}
+LINKAGE SECTION.
+01 V PIC S9(7)V99 COMP-5.
+01 OUT PIC X(80).
+PROCEDURE DIVISION USING V OUT.
+MAIN-LINE.
+${pics.map((_, i) => `    MOVE V TO E${i}`).join('\n')}
+    MOVE SHOWN TO OUT
+    GOBACK.`), { target: 'js' }).code)();
+  const show = v => { js.L.V = v; js.RUN(); return new TextDecoder().decode(js.L.OUT).trimEnd(); };
+  assert.equal(show(-1234.5), ' 1,234.50- $1,234.50234CR -1234234.50**1,234.5000/12/34-234$23450');
+  assert.equal(show(0.05), '     0.05      $0.05000       0   .05******0.0500/00/00  +0$  005');
+  assert.equal(show(0), '     0.00      $0.00000       0      ******0.0000/00/00  +0$  000');
+  const glsl = compile(pixel({ local: `01 SHOWN.\n${pics.map((p, i) => `   05 E${i} PIC ${p}.`).join('\n')}`, body: `${pics.map((_, i) => `    COMPUTE E${i} = PX * 100.25 - 7`).join('\n')}\n    COMPUTE R = FUNCTION ORD(E0(3:1))` })).code;
+  assert.doesNotMatch(glsl, /__/); valid(glsl);
+});

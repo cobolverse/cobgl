@@ -82,7 +82,7 @@ export function readFixed(source, file) {
   return out;
 }
 
-const TOKEN = /\s+|==|[Xx]"[0-9A-Fa-f]*"|[Xx]'[0-9A-Fa-f]*'|"(?:[^"]|"")*"|'(?:[^']|'')*'|\*\*|<=|>=|<>|\d+\.\d+(?![\w-])|(?<![\w)])\.\d+(?![\w-])|\d+(?![\w-])|[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*|[-+*/=<>():.,;]/y;
+const TOKEN = /\s+|==|[Xx]"[0-9A-Fa-f]*"|[Xx]'[0-9A-Fa-f]*'|"(?:[^"]|"")*"|'(?:[^']|'')*'|\*\*|<=|>=|<>|\d+\.\d+(?![\w-])|(?<![\w)])\.\d+(?![\w-])|\d+(?![\w-])|[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*|[-+*/=<>():.,;$]/y;
 
 function lex(lines) {
   const toks = [];
@@ -177,6 +177,38 @@ const FIG_TEXT = { SPACE: ' ', SPACES: ' ', 'LOW-VALUE': '\0', 'LOW-VALUES': '\0
 const BINARY = { 'BINARY-CHAR': 1, 'BINARY-SHORT': 2, 'BINARY-LONG': 4, 'BINARY-DOUBLE': 8 };
 const DATA_WORDS = ['PIC', 'PICTURE', 'COMP-1', 'COMP-2', 'COMP-5', 'COMP', 'COMPUTATIONAL', 'BINARY', 'VALUE', 'OCCURS', 'USAGE',
   'VALUES', 'REDEFINES', 'IS', 'EXTERNAL', 'ANY', 'DISPLAY', 'COMP-3', 'PACKED-DECIMAL', ...Object.keys(BINARY)];
+
+/* An edited picture, such as ZZ,ZZ9.99-, $$$,$$9.99 or 9(3)CR: text that a number is written into to be
+ * shown. Each character is a digit (9), a digit that is a space while every digit on its left is zero (Z),
+ * or a star (*), the point, a character put in (, B 0 /), or a sign or a currency sign, which two or more
+ * in a row make float up to the first digit that isn't zero. V is a point that takes no room. */
+function edited(pic, tok, ps) {
+  const mask = pic.replace(/(.)\((\d+)\)/g, (_, ch, n) => ch.repeat(+n)), pos = [];
+  const bad = why => ps.fail(`PIC ${pic}: ${why}`, tok);
+  let body = mask, tail = '';
+  if (/(CR|DB)$/.test(body)) { tail = body.slice(-2); body = body.slice(0, -2); }
+  if (/[+-]$/.test(body) && body.length > 1 && !/^[+-]{2}/.test(body.slice(-2))) { tail = body.at(-1); body = body.slice(0, -1); }
+  const floating = ['$', '+', '-'].find(ch => body.split(ch).length > 2);
+  let first = true, point = false, star = false;
+  for (const ch of body) {
+    if (ch === 'V') { if (point) bad('it has two points.'); point = true; pos.push({ k: 'v' }); continue; }
+    if (ch === '.') { if (point) bad('it has two points.'); point = true; pos.push({ k: 'point' }); continue; }
+    if (ch === floating) { pos.push({ k: first ? 'float0' : 'float', ch, frac: point }); first = false; continue; }
+    if (ch === '9') pos.push({ k: 'digit', frac: point });
+    else if (ch === 'Z' || ch === '*') { pos.push({ k: 'sup', frac: point }); if (ch === '*') star = true; }
+    else if (',B0/'.includes(ch)) pos.push({ k: 'ins', ch: ch === 'B' ? ' ' : ch });
+    else if (ch === '$') pos.push({ k: 'char', ch });
+    else if (ch === '+' || ch === '-') pos.push({ k: 'sign', ch });
+    else bad(`${ch} can't go there.`);
+  }
+  if (pos.some(p => p.k === 'float' && p.frac)) bad('a floating sign stops at the point.');
+  if (tail) pos.push({ k: 'sign', ch: tail });
+  // Each digit's place: 10^k of the number with as many decimals as the picture has.
+  const digits = pos.filter(p => ['digit', 'sup', 'float'].includes(p.k));
+  digits.forEach((p, i) => { p.w = digits.length - 1 - i; });
+  if (digits.length > 9) bad('a GPU writes nine digits at most.');
+  return { mask, pos: pos.filter(p => p.k !== 'v'), digits: digits.length, scale: digits.filter(p => p.frac).length, star, blank: !digits.some(p => p.k === 'digit') };
+}
 
 class Parser {
   constructor(toks, eofLine, file) {
@@ -280,8 +312,11 @@ class Parser {
         if (c.t === 'USAGE' || c.t === 'IS') continue;
         if (c.t === 'PIC' || c.t === 'PICTURE') {
           this.eat('IS');
+          // A picture is everything up to a space: a comma in it is noise to the lexer, and a full stop
+          // is the end of the entry only when what follows it is apart.
           let pic = this.next().t;
-          while (!this.p.space && !this.at('.') && this.p.kind !== 'eof') pic += this.next().t;
+          while (!this.p.space && this.p.kind !== 'eof' && !(this.at('.') && (this.peek().space || this.peek().kind === 'eof'))) pic += (this.toks[this.i - 1].comma ? ',' : '') + this.next().t;
+          if (this.toks[this.i - 1].comma && !this.p.space) pic += ',';
           it.pic = pic; it.picTok = c;
           const count = p => [...p.matchAll(/([X9])(?:\((\d+)\))?/g)].reduce((n, m) => n + (m[2] ? +m[2] : 1), 0);
           if (/^S?(9(\(\d+\))?)+$/.test(pic)) { it.type = 'int'; it.digits = count(pic); it.signed = pic[0] === 'S'; }
@@ -291,7 +326,8 @@ class Parser {
             it.type = 'int'; it.digits = count(whole) + count(part); it.scale = count(part); it.signed = pic[0] === 'S';
           }
           else if (/^(X(\(\d+\))?)+$/.test(pic)) { it.type = 'alnum'; it.bytes = count(pic); }
-          else this.fail(`PIC ${pic} isn't supported. cobgl has integers (PIC S9(n)), decimals (PIC S9(n)V9(n)), floats (COMP-1, COMP-2) and text (PIC X(n)).`, c);
+          else if (/^[9Z*,.\/B0V$+-]+(\(\d+\)[9Z*,.\/B0$+-]*)*(CR|DB)?$/.test(pic) && /[9Z*$+-]/.test(pic)) { it.edit = edited(pic, c, this); it.type = 'alnum'; it.bytes = it.edit.pos.length + it.edit.pos.filter(p => p.ch === 'CR' || p.ch === 'DB').length; }
+          else this.fail(`PIC ${pic} isn't supported. cobgl has integers (PIC S9(n)), decimals (PIC S9(n)V9(n)), floats (COMP-1, COMP-2), text (PIC X(n)) and numbers edited for showing (PIC ZZ,ZZ9.99-).`, c);
         } else if (c.t === 'COMP-1' || c.t === 'COMP-2') { it.type = 'float'; it.usage = c.t; it.bytes = c.t === 'COMP-1' ? 4 : 8; }
         else if (c.t === 'COMP-5') { it.type ??= 'int'; it.usage = 'COMP-5'; }
         else if (c.t === 'COMP-3' || c.t === 'PACKED-DECIMAL') { it.type ??= 'int'; it.usage = 'COMP-3'; }
@@ -1419,6 +1455,75 @@ class Words extends Backend {
     if (len) return len.k === 'num' ? known(len.v) : { n: `(${this.ex(len, false)})`, cn: null, n0: n };
     return start.k === 'num' ? known(n - start.v + 1) : { n: `(${n + 1} - ${this.ex(start, false)})`, cn: null, n0: n };
   }
+  // A number written into an edited picture, a character at a time, by a helper of its own.
+  editor(m, ed) {
+    // GLSL keeps names with two underscores in a row for itself.
+    const key = `${m.id}_e${ed.mask.replace(/[^0-9A-Z]/g, c => `x${c.charCodeAt(0).toString(16)}`)}`;
+    if (this.helpers.has(key)) return key;
+    this.help(m, 'pb'); this.help(null, 'cob_div');
+    const p10 = k => this.num(10 ** k, false), dg = p => `48 + cob_div(x, ${p10(p.w)}) % 10`, fill = this.ed_fill = ed.star ? 42 : 32;
+    // A digit is left out while every digit on its left is zero. A $ or a floating sign before the
+    // digits stands in a digit's place too, as GnuCOBOL lines a number up, so a digit there, too big
+    // to show, still ends the leading zeros: 1000.00 in $ZZ9V99 is $00000.
+    const sup = p => `y < ${p10(p.w)}`;
+    const first = ed.pos.findIndex(p => ['digit', 'sup', 'float'].includes(p.k));
+    const extra = ed.pos.slice(0, first).some(p => p.k === 'float0' || (p.k === 'char' && p.ch === '$')) ? 1 : 0;
+    // The nearest digit on each side of a position.
+    const near = (i, d) => { for (let j = i + d; j >= 0 && j < ed.pos.length; j += d) if (['digit', 'sup', 'float'].includes(ed.pos[j].k)) return ed.pos[j]; return null; };
+    const sign = ch => ch === '+' ? 'n != 0 ? 45 : 43' : 'n != 0 ? 45 : 32';
+    // The floating string, from its first sign to its last, and whether a place in it is left out.
+    const f0 = ed.pos.findIndex(p => p.k === 'float0'), f1 = ed.pos.findLastIndex(p => p.k === 'float');
+    const left = i => { const p = ed.pos[i]; if (p.k === 'float0') return 'true'; if (p.k === 'float') return sup(p); const l = near(i, -1); return l && l.k === 'float' ? sup(l) : 'true'; };
+    const out = [];
+    let at = 0;
+    for (const [i, p] of ed.pos.entries()) {
+      let v;
+      switch (p.k) {
+        case 'digit': v = dg(p); break;
+        case 'sup': v = p.frac ? dg(p) : `${sup(p)} ? ${fill} : ${dg(p)}`; break;
+        case 'float': case 'float0': case 'ins':
+          if (i >= f0 && i <= f1) {
+            // In a floating string the sign goes in the last place that is left out, a , or a 0 too.
+            const here = left(i), next = i < f1 ? left(i + 1) : 'false', slot = next === 'false' ? here : `${here} && !(${next})`;
+            const shown = p.k === 'ins' ? String(p.ch.charCodeAt(0)) : p.k === 'float' ? dg(p) : '32';
+            v = `${slot} ? ${p.ch === '$' || ed.pos[f0].ch === '$' ? 36 : `(${sign(ed.pos[f0].ch)})`} : ${here} ? 32 : ${shown}`;
+            break;
+          }
+          { const l = near(i, -1) ?? near(i, 1), ch = p.ch.charCodeAt(0);
+            v = l && l.k !== 'digit' && !l.frac ? `${sup(l)} ? ${fill} : ${ch}` : String(ch); }
+          break;
+        case 'point': v = '46'; break;
+        case 'char': v = String(p.ch.charCodeAt(0)); break;
+        case 'sign':
+          // CR and DB stay off a minus zero, though a - or + doesn't.
+          if (p.ch === 'CR' || p.ch === 'DB') { out.push(`${m.id}_pb(at + ${at++}, n != 0 && x != 0 ? ${p.ch.charCodeAt(0)} : 32);`); v = `n != 0 && x != 0 ? ${p.ch.charCodeAt(1)} : 32`; break; }
+          v = sign(p.ch); break;
+      }
+      // A picture with no 9 is all spaces when the number is zero, or all stars but the point.
+      if (ed.blank) v = `z != 0 ? ${ed.star && p.k === 'point' ? 46 : fill} : ${v.includes('?') ? `(${v})` : v}`;
+      out.push(`${m.id}_pb(at + ${at++}, ${v});`);
+    }
+    // s is the sign: 1 for minus, 0 for plus, or -1 for v's own, so that -0.004 is 0.00- as in GnuCOBOL.
+    const all = ed.digits + extra, y = all < 10 ? `cob_cut(v < 0 ? -v : v, ${p10(all)})` : 'v < 0 ? -v : v';
+    const code = `void ${key}(int at, int v, int s) { int y = ${y}; int x = cob_cut(y, ${p10(ed.digits)}); int n = s < 0 ? (v < 0 ? 1 : 0) : s; int z = x == 0 ? 1 : 0; ${out.join(' ')} }`;
+    this.help(null, 'cob_cut');
+    this.helpers.set(key, this.dialect(code));
+    return key;
+  }
+  // MOVE, COMPUTE and the rest into an edited picture: the number, with as many decimals as the picture has.
+  editTo(t, e, rounded) {
+    this.checkWrite(t);
+    const sym = t.sym, ed = sym.edit, q = unparen(e);
+    const as = { ...t, sym: { ...sym, type: 'int', digits: ed.digits, scale: ed.scale || undefined, signed: true, kids: [], edit: undefined } };
+    const v = this.rvalue(as, e, rounded), m = this.inBytes(sym);
+    // A float on its way keeps its sign when what is kept of it is zero.
+    const sg = isFloat(e) && !(hasV(e) && exactly(e)) ? `${this.ex(e, true)} < ${this.num(0, true)} ? 1 : 0` : '-1';
+    const put = `${this.editor(m, ed)}(${this.at(this.place(t))}, ${v}, ${sg});`;
+    // Dividing by zero leaves the picture as it was, as GnuCOBOL does.
+    const exact = q.k === 'bin' && q.op === '/' && exactly(q.a) && exactly(q.b) && (ed.scale || hasV(e));
+    if (exact) { this.line(`if (${this.fixed(q.b).code} != 0) {`); this.depth++; this.line(put); this.depth--; this.line('}'); }
+    else this.line(put);
+  }
   help(m, h) {
     const key = m ? `${m.id}_${h}` : h;
     if (!this.helpers.has(key)) {
@@ -1593,7 +1698,10 @@ class Words extends Backend {
   st(s) {
     this.tok = s.tok;
     switch (s.k) {
-      case 'set': if (s.e.k === 'str' || s.to.some(t => this.isText(t))) { for (const t of s.to) { if (s.e.k !== 'str') throw new CobolError(`${t.sym.name} is text, and this puts a number there.`, s.tok); this.moveText(s.e, t, s.tok); } return; } break;
+      case 'set': if (s.to.some(t => t.sym.edit && !t.rm) && s.e.k !== 'str') {
+        for (const t of s.to) if (t.sym.edit && !t.rm) this.editTo(t, s.e, t.rounded); else { this.scalar(t); this.assign(t, s.e, t.rounded); }
+        return;
+      } else if (s.e.k === 'str' || s.to.some(t => this.isText(t))) { for (const t of s.to) { if (s.e.k !== 'str') throw new CobolError(`${t.sym.name} is text, and this puts a number there.`, s.tok); this.moveText(s.e, t, s.tok); } return; } break;
       case 'move': for (const t of s.to) this.move(s.e, t, s.tok); return;
       case 'corr': if (s.op === 'MOVE') {
         for (const t of s.to) {
@@ -1703,6 +1811,7 @@ class Words extends Backend {
   forget(sym) { if (!this.facts) return; for (const f of this.ever) if (!sym || f.sym === sym) f.dead = true; }
   move(e, t, tok) {
     const a = e.k === 'ref' ? e : null, group = t.sym.kids.length > 0;
+    if (t.sym.edit && !t.rm && !this.isText(e)) { if (a) this.scalar(a); return this.editTo(t, e); }
     if (this.isText(t)) return this.moveText(e, t, tok);
     if (!group) {
       if (this.isText(e)) throw new CobolError(`${t.sym.name} is a number, and this moves text to it.`, tok);
