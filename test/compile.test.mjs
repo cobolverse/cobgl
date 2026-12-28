@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { compile, withDial, pack, scaled, CobolError } from '../src/cobgl.js';
+import { compile, withDial, pack, scaled, readFixed, CobolError } from '../src/cobgl.js';
 import { LIBRARY } from '../src/library.js';
 import { measure } from '../src/sound.js';
 
@@ -98,6 +98,19 @@ test('names cannot collide with GLSL, with helpers or with each other', () =>
 
 test('paragraphs nobody performs are dropped', () =>
   assert.doesNotMatch(compile(pixel({ more: 'SPARE.\n    ADD 1 TO A.' })).code, /SPARE/));
+
+test('a - in column 7 continues a literal or a word', () => {
+  const lines = readFixed([
+    '       01 T PIC X(80) VALUE "AB'.padEnd(72, ' ') + 'SEQUENCE',
+    '      -    "CD"".',
+    '       PERFORM VARY',
+    '      -          ING I FROM 1 BY 1',
+  ].join('\n'), 'T');
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].text, '01 T PIC X(80) VALUE "AB' + ' '.repeat(41) + 'CD"".');
+  assert.equal(lines[1].text, 'PERFORM VARYING I FROM 1 BY 1');
+  assert.throws(() => readFixed('       DISPLAY "AB\n      -    CD"', 'T'), /has to go on with "/);
+});
 
 test('COPY REPLACING', () => {
   const r = compile(pixel({ local: 'COPY SPOT REPLACING ==TAG-X== BY ==SUN-X==.', body: '    MOVE SUN-X TO R' }), { books: { SPOT: card('01 TAG-X COMP-1 VALUE 0.25.') } });

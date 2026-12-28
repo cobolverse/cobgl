@@ -38,20 +38,47 @@ export class CobolError extends Error {
 
 // Columns 1-6 are a sequence number, 7 is the indicator, 8-72 is the program,
 // 73-80 name the deck. Text past column 72 does not exist.
+// A - in column 7 continues the line before. A literal that line leaves open runs to column 72, spaces and
+// all, and goes on after the quote that starts this line; anything else goes on from this line's first
+// character.
 export function readFixed(source, file) {
   const out = [];
+  // The quote a line leaves open, if it does, outside a *> comment.
+  const open = text => {
+    let q = '';
+    for (let k = 0; k < text.length; k++) {
+      if (q) { if (text[k] === q) q = text[k + 1] === q ? (k++, q) : ''; }
+      else if (text[k] === '"' || text[k] === "'") q = text[k];
+      else if (text.startsWith('*>', k)) return '';
+    }
+    return q;
+  };
   source.split(/\r?\n/).forEach((raw, i) => {
-    const ind = raw[6] ?? ' ';
+    const ind = raw[6] ?? ' ', at = { line: i + 1, file };
     if (ind === '*' || ind === '/' || raw.trim() === '') return;
-    if (ind !== ' ') throw new CobolError(`Column 7 holds "${ind}". Only a blank, * or / is supported there.`, { line: i + 1, file });
-    let text = raw.slice(7, 72);
+    if (ind === '-') {
+      const last = out.at(-1), rest = raw.slice(7, 72), from = rest.search(/\S/);
+      if (!last) throw new CobolError('A - in column 7 continues the line before, and there is none.', at);
+      if (from < 0) return;
+      const q = open(last.text);
+      if (q) {
+        if (rest[from] !== q) throw new CobolError(`The line before leaves a literal open, so this one has to go on with ${q}.`, at);
+        last.text = last.text.padEnd(65) + rest.slice(from + 1);
+      } else last.text = last.text.replace(/\s+$/, '') + rest.slice(from);
+      return;
+    }
+    if (ind !== ' ') throw new CobolError(`Column 7 holds "${ind}". Only a blank, *, / or - is supported there.`, at);
+    out.push({ ...at, text: raw.slice(7, 72) });
+  });
+  for (const l of out) {
+    let text = l.text;
     for (let k = 0, q = ''; k < text.length; k++) {      // *> starts a comment, outside a literal
       if (q) { if (text[k] === q) q = ''; }
       else if (text[k] === '"' || text[k] === "'") q = text[k];
       else if (text.startsWith('*>', k)) { text = text.slice(0, k); break; }
     }
-    out.push({ line: i + 1, file, text });
-  });
+    l.text = text;
+  }
   return out;
 }
 
