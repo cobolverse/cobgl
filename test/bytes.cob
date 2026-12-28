@@ -49,6 +49,24 @@
        01 STORE-WORDS REDEFINES STORE.
           05 STORE-WORD        PIC S9(9) COMP-5 OCCURS 13 TIMES.
        01 LINE-1               PIC X(20).
+       01 SHOWN.
+          05 SHOWN-1           PIC ZZ,ZZ9.99-.
+          05 SHOWN-2           PIC $$$,$$9.99.
+          05 SHOWN-3           PIC 9(3)CR.
+          05 SHOWN-4           PIC -(5)9.
+          05 SHOWN-5           PIC +9(3).
+          05 SHOWN-6           PIC ZZZ.ZZ.
+          05 SHOWN-7           PIC ***,**9.99.
+          05 SHOWN-8           PIC 99/99/99.
+          05 SHOWN-9           PIC ----9.9.
+          05 SHOWN-10          PIC +++9.
+          05 SHOWN-11          PIC ZZ9DB.
+          05 SHOWN-12          PIC 9B9B9.
+          05 SHOWN-13          PIC $ZZ9V99.
+          05 SHOWN-14          PIC Z(4)9.
+       01 SHOWN-BYTES REDEFINES SHOWN.
+          05 SHOWN-BYTE        PIC X OCCURS 106 TIMES.
+       01 SHOWN-MONEY          PIC S9(5)V99 COMP-5.
        01 LINE-2               PIC X(8).
        01 PAGE-1.
           05 PAGE-LINE         OCCURS 4 TIMES.
@@ -69,6 +87,7 @@
            PERFORM NUMBER-MOVES
            PERFORM TEXT-MOVES
            PERFORM COMPARISONS
+           PERFORM EDITED
            GOBACK.
 
       *    A sum that changes if any byte does, or moves.
@@ -207,3 +226,42 @@
                    ADD 128 TO T
            END-EVALUATE
            MOVE T TO ANS(24).
+
+      *    Numbers edited for showing, from floats, decimals and whole
+      *    numbers, both signs, zero, and too many digits.
+       EDITED.
+           COMPUTE T = A * 1234.5 - B * 7
+           PERFORM SHOW-T
+           MOVE N TO ANS(25)
+           COMPUTE T = A * B / 100
+           PERFORM SHOW-T
+           MOVE N TO ANS(26)
+           MOVE 0 TO T
+           PERFORM SHOW-T
+           MOVE N TO ANS(27)
+           COMPUTE T = A * 4321000 + B
+           PERFORM SHOW-T
+           MOVE N TO ANS(28)
+           COMPUTE SHOWN-MONEY = A * 12.5 + B
+           MOVE SHOWN-MONEY TO SHOWN-1 SHOWN-2 SHOWN-6 SHOWN-7 SHOWN-9
+           COMPUTE SHOWN-3 SHOWN-4 SHOWN-11 = SHOWN-MONEY * 3
+           COMPUTE SHOWN-13 ROUNDED = SHOWN-MONEY / 1000
+           ADD 5 TO SHOWN-MONEY GIVING SHOWN-14
+           PERFORM SUM-SHOWN
+           MOVE N TO ANS(29)
+           MOVE SHOWN-1 TO LINE-1
+           PERFORM SUM-LINE
+           MOVE N TO ANS(30).
+
+       SHOW-T.
+           MOVE T TO SHOWN-1 SHOWN-2 SHOWN-3 SHOWN-4 SHOWN-5 SHOWN-6
+           MOVE T TO SHOWN-7 SHOWN-8 SHOWN-9 SHOWN-10 SHOWN-11
+           MOVE T TO SHOWN-12 SHOWN-13 SHOWN-14
+           PERFORM SUM-SHOWN.
+
+       SUM-SHOWN.
+           MOVE 0 TO N
+           PERFORM VARYING I FROM 1 BY 1 UNTIL I > 106
+               COMPUTE N = FUNCTION MOD(N * 31
+                         + FUNCTION ORD(SHOWN-BYTE(I)), 9973)
+           END-PERFORM.
