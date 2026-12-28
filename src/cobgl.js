@@ -1891,6 +1891,9 @@ const C_PRELUDE = `#ifndef _GNU_SOURCE
 #include <math.h>
 #include <setjmp.h>
 #include <stdbool.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #ifdef __APPLE__
 #define COB_SYM(n) __asm__("_" n)
 #else
@@ -1951,6 +1954,35 @@ static inline const unsigned char *cob_scan(const unsigned char *p, int c) {
 #else
   while (*p != (unsigned char)c) p++;
   return p;
+#endif
+}
+/* How many of the n bytes from p come before the first one that ends a scan: one of
+   c0..c3, or with neg one that is none of them; n when none does. Past the first two
+   bytes it looks at 16 at a time, in whole aligned blocks, which never cross a page. */
+static inline long long cob_span(const unsigned char *p, long long n, int neg, unsigned char c0, unsigned char c1, unsigned char c2, unsigned char c3) {
+  long long i = 0;
+  if (n <= 0) return 0;
+  for (; i < n && i < 2; i++) { unsigned char b = p[i]; if ((b == c0 || b == c1 || b == c2 || b == c3) != !!neg) return i; }
+  if (i >= n) return n;
+#ifdef __SSE2__
+  {
+    const __m128i v0 = _mm_set1_epi8((char)c0), v1 = _mm_set1_epi8((char)c1), v2 = _mm_set1_epi8((char)c2), v3 = _mm_set1_epi8((char)c3);
+    const unsigned char *a = (const unsigned char *)((uintptr_t)(p + i) & ~(uintptr_t)15);
+    long long at = (long long)(a - p);
+    unsigned skip = (unsigned)(i - at);
+    for (;;) {
+      __m128i x = _mm_load_si128((const __m128i *)(const void *)a);
+      unsigned m = (unsigned)_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(x, v0), _mm_cmpeq_epi8(x, v1)), _mm_or_si128(_mm_cmpeq_epi8(x, v2), _mm_cmpeq_epi8(x, v3))));
+      if (neg) m ^= 0xffffu;
+      m &= 0xffffu << skip; skip = 0;
+      if (m) { long long r = at + __builtin_ctz(m); return r < n ? r : n; }
+      a += 16; at += 16;
+      if (at >= n) return n;
+    }
+  }
+#else
+  for (; i < n; i++) { unsigned char b = p[i]; if ((b == c0 || b == c1 || b == c2 || b == c3) != !!neg) return i; }
+  return n;
 #endif
 }
 typedef void (*cob_fn)(void);`;
@@ -2071,13 +2103,22 @@ class C extends Backend {
   }
   // PERFORM UNTIL T(V:1) = C ADD 1 TO V END-PERFORM, a scan for a byte
   // that the program knows is there (often one it put after the data), is
-  // a call of the C library, which looks at many bytes at a time.
+  // a call of the C library, which looks at many bytes at a time. So is a
+  // scan for any of up to four bytes (T(V:1) = A OR T(V:1) = B ...), or past
+  // them (T(V:1) NOT = A AND T(V:1) NOT = B ...), with or without a limit
+  // (V > N OR ..., V >= N OR ...), as cob_span.
   loop(s) {
     const scan = this.scan(s);
     if (!scan) return super.loop(s);
     const n = this.tmp = (this.tmp ?? 0) + 1, v = scan.v;
     this.line(`{ const unsigned char *cob_p${n} = ${scan.at};`);
-    this.line(`  ${v} = ((long long)${v}) + (cob_scan(cob_p${n}, ${scan.byte}) - cob_p${n}); }`);
+    if (scan.one) {
+      this.line(`  ${v} = ((long long)${v}) + (cob_scan(cob_p${n}, ${scan.set[0]}) - cob_p${n}); }`);
+      return;
+    }
+    const lim = scan.bound ? `${scan.bound} - ((long long)${v})` : '9223372036854775807LL';
+    const c = [0, 1, 2, 3].map(i => scan.set[i] ?? scan.set[0]);
+    this.line(`  ${v} = ((long long)${v}) + cob_span(cob_p${n}, ${lim}, ${scan.neg ? 1 : 0}, ${c.join(', ')}); }`);
   }
   scan(s) {
     if (s.times || s.v || s.after || s.body.length !== 1) return null;
@@ -2087,7 +2128,7 @@ class C extends Backend {
     if (t0.subs.length || t0.rm || v.kids.length || v.type !== 'int' || v.scale || ![1, 2, 4, 8].includes(v.size)) return null;
     if (root.section === 'LINKAGE' || !root.base) return null;
     for (let a = v; a; a = a.parent) if (a.occurs) return null;
-    if (c.k !== 'rel' || c.op !== '==') return null;
+    if (!c || !['rel', 'or', 'and'].includes(c.k)) return null;
     const isV = e => e && e.k === 'ref' && e.sym === v && !e.subs.length && !e.rm;
     const mentions = e => { const w = x => !!x && typeof x === 'object' && (Array.isArray(x) ? x.some(w) : x.k === 'ref' && x.sym === v ? true : Object.entries(x).some(([key, y]) => key !== 'tok' && key !== 'sym' && key !== 'c' && w(y))); return w(e); };
     // What the loop reads, besides V itself, must lie outside V's record, so that stepping V changes nothing else.
@@ -2105,17 +2146,45 @@ class C extends Backend {
       if (r.sym === v || q.section === 'LINKAGE' || !q.base) return null;
       if (q.base === root.base && q.off < hi && lo < q.off + q.span) return null;
     }
-    for (const [t, ch] of [[c.a, c.b], [c.b, c.a]]) {
-      if (!t || t.k !== 'ref' || !t.rm || !isV(t.rm.start) || !one(t.rm.len)) continue;
-      if (t.sym.type !== 'alnum' && !t.sym.kids.length) continue;
-      if (mentions(t.subs) || mentions(ch)) continue;
-      this.tok = s.tok;
-      const x = this.text(ch, 'In this comparison');
-      const byte = x.fig ?? (x.cn === 1 ? (x.byte ?? `${x.p}[0]`) : null);
-      if (byte === null) continue;
-      return { at: this.addr(t), byte, v: this.load(t0) };
+    // T(V:1) compared with one byte: where T(V:1) is, and the byte
+    const byteOf = r => {
+      for (const [t, ch] of [[r.a, r.b], [r.b, r.a]]) {
+        if (!t || t.k !== 'ref' || !t.rm || !isV(t.rm.start) || !one(t.rm.len)) continue;
+        if (t.sym.type !== 'alnum' && !t.sym.kids.length) continue;
+        if (mentions(t.subs) || mentions(ch)) continue;
+        this.tok = s.tok;
+        const x = this.text(ch, 'In this comparison');
+        const byte = x.fig ?? (x.cn === 1 ? (x.byte ?? `${x.p}[0]`) : null);
+        if (byte === null) continue;
+        return { at: this.addr(t), byte };
+      }
+      return null;
+    };
+    const flat = (e, k) => e.k === k ? [...flat(e.a, k), ...flat(e.b, k)] : [e];
+    const whole = e => e && !mentions(e) && (e.k === 'num' ? e.int && !e.fig : e.k === 'ref' && e.sym.type === 'int' && !e.sym.scale && !e.rm && !e.sym.kids.length);
+    let bound = null, eq = [], neg = null;
+    for (const t of flat(c, 'or')) {
+      if (t.k === 'rel' && (t.op === '>' || t.op === '>=') && isV(t.a) && whole(t.b)) {
+        if (bound) return null;
+        bound = t.op === '>' ? `(${this.ex(t.b)} + 1)` : `(${this.ex(t.b)})`;
+        continue;
+      }
+      if (t.k === 'rel' && t.op === '==') { const x = byteOf(t); if (!x) return null; eq.push(x); continue; }
+      if (t.k === 'rel' && t.op === '!=' || t.k === 'and') {
+        if (neg) return null;
+        neg = [];
+        for (const p of flat(t, 'and')) {
+          if (p.k !== 'rel' || p.op !== '!=') return null;
+          const x = byteOf(p); if (!x) return null; neg.push(x);
+        }
+        continue;
+      }
+      return null;
     }
-    return null;
+    if (neg && eq.length) return null;
+    const set = neg ?? eq;
+    if (!set.length || set.length > 4 || set.some(x => x.at !== set[0].at)) return null;
+    return { at: set[0].at, set: set.map(x => x.byte), neg: !!neg, bound, one: !neg && !bound && set.length === 1, v: this.load(t0) };
   }
   ex(e, want) {
     if (e.k === 'ref') {

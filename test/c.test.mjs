@@ -62,6 +62,8 @@ test('the C target is plain C that a compiler takes without a warning', { skip: 
 test('a scan for one byte is a call of the C library, unless its subscript shares a record with what it reads', () => {
   const code = compile(fs.readFileSync(here('text.cob'), 'utf8'), { target: 'c', file: 'text.cob' }).code;
   assert.equal(code.match(/cob_scan\(cob_p\d+, /g).length, 5);
+  // a scan for one of a few bytes, or past them, or up to a limit, is cob_span
+  assert.equal(code.match(/cob_span\(cob_p\d+, /g).length, 8);
   // SR-AT is in SCAN-REC with SR-TEXT, so stepping it is left as a loop.
   const scans = compile(`       IDENTIFICATION DIVISION.
        PROGRAM-ID. S.
@@ -85,4 +87,7 @@ test('a scan for one byte is a call of the C library, unless its subscript share
            STOP RUN.
 `, { target: 'c', file: 's.cob' }).code;
   assert.doesNotMatch(scans, /cob_scan\(cob_p/);
+  // only the second loop, whose V is a record of its own, is a scan: one up to a limit
+  assert.equal(scans.match(/cob_span\(cob_p\d+, /g).length, 1);
+  assert.match(scans, /cob_span\(cob_p\d+, \(8 \+ 1\) - /);
 });

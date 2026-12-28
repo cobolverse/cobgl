@@ -40,6 +40,11 @@
        01 SCAN-REC.
           05 SR-AT            BINARY-LONG VALUE 1.
           05 SR-TEXT          PIC X(8) VALUE "abc!def".
+       01 SPAN-REC.
+          05 FILLER PIC X(32) VALUE "Additions:     Cream;q=0.5,Rum  ".
+          05 FILLER PIC X(32) VALUE "         Vanilla-and-Whisky,end!".
+       01 SPAN-LIM            BINARY-LONG VALUE 40.
+       01 TAB-BYTE            PIC X VALUE X"09".
        PROCEDURE DIVISION.
        FIRST-PARA.
            DISPLAY "[" GREETING "]"
@@ -66,6 +71,7 @@
            PERFORM BYTES-AND-CALLS
            PERFORM CHOOSE
            PERFORM SCANS
+           PERFORM SPANS
            DISPLAY "the end" WITH NO ADVANCING
            DISPLAY "."
            STOP RUN.
@@ -195,6 +201,69 @@
            END-PERFORM
            IF N = 4 AND LEN = 3 AND SR-AT = 4
                DISPLAY "scans in a table and in one record"
+           END-IF.
+
+      * a byte at a time until the byte is one of a few, or none of
+      * them, or the subscript is past a limit
+       SPANS.
+           MOVE 1 TO N
+           PERFORM UNTIL SPAN-REC(N:1) = SPACE OR SPAN-REC(N:1) = ":"
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 10
+               DISPLAY "span to the colon"
+           END-IF
+           ADD 1 TO N
+           PERFORM UNTIL N > 64
+               OR (SPAN-REC(N:1) NOT = SPACE
+                   AND SPAN-REC(N:1) NOT = TAB-BYTE)
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 16
+               DISPLAY "span past the spaces"
+           END-IF
+           PERFORM UNTIL N > 64
+               OR SPAN-REC(N:1) = "," OR SPAN-REC(N:1) = ";"
+               OR SPAN-REC(N:1) = SPACE OR SPAN-REC(N:1) = TAB-BYTE
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 21
+               DISPLAY "span to the end of a name"
+           END-IF
+           MOVE 31 TO N
+           PERFORM UNTIL SPAN-REC(N:1) NOT = SPACE
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 42
+               DISPLAY "span over a block's end"
+           END-IF
+           MOVE 1 TO N
+           PERFORM UNTIL N > SPAN-LIM OR SPAN-REC(N:1) = "!"
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 41
+               DISPLAY "span to the limit"
+           END-IF
+           MOVE 42 TO N
+           PERFORM UNTIL N >= SPAN-LIM OR SPAN-REC(N:1) = "!"
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 42
+               DISPLAY "span already past the limit"
+           END-IF
+           MOVE 1 TO N
+           PERFORM UNTIL SPAN-REC(N:1) = "!" OR SPAN-REC(N:1) = "#"
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 64
+               DISPLAY "span to the last byte"
+           END-IF
+           MOVE 1 TO N
+           PERFORM UNTIL N >= 64 OR SPAN-REC(N:1) = "!"
+               ADD 1 TO N
+           END-PERFORM
+           IF N = 64
+               DISPLAY "span stopped by the limit"
            END-IF.
 
        EARLY-OUT.
