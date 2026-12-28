@@ -661,6 +661,8 @@ function dimsOf(s) { const d = []; for (let a = s; a; a = a.parent) if (a.occurs
 const rootOf = s => { while (s.parent) s = s.parent; return s; };
 // A CALL's parameter stands for an item of its caller. This is the item itself.
 const real = s => { while (s.alias) s = s.alias.sym; return s; };
+// Two facts about a number, the same one (see Words.fact).
+const same = (f, g) => f.sym === g.sym && f.op === g.op && f.v === g.v;
 const leaves = s => s.kids.length ? s.kids.flatMap(leaves) : [s];
 // Note that something is 'read' or 'written'.
 const touch = (sym, how) => {
@@ -742,7 +744,6 @@ const decimalText = (raw, s) => {
   return `${raw < 0 ? '-' : ''}${t.slice(0, -s)}.${t.slice(-s)}`;
 };
 const decimalsOf = e => e.src?.includes('.') ? e.src.split('.')[1].length : 0;
-const same = (f, g) => f.sym === g.sym && f.op === g.op && f.v === g.v;
 const unparen = e => e.k === 'paren' ? unparen(e.a) : e;
 const some = (e, f) => !!e && (f(e) || some(e.a, f) || some(e.b, f) || (e.args ?? []).some(x => some(x, f)));
 const hasV = e => some(e, x => x.k === 'ref' && !!x.sym.scale);
@@ -1337,10 +1338,6 @@ class Words extends Backend {
     cob_round: 'int cob_round(int a, int m) { int q = cob_sdiv(a, m); int r = a - q * m; return r * 2 >= m ? q + 1 : r * 2 <= -m ? q - 1 : q; }',
     cob_mulcut: 'int cob_mulcut(int x, int y, int m) { int ax = abs(x); int ay = abs(y); int hi = ax / m; int v = hi * ay + ((ax - hi * m) * ay) / m; return (x < 0) != (y < 0) ? -v : v; }',
     cob_divk: 'int cob_divk(int a, int b, int k, int m) { int ab = abs(b); int q = abs(a) / ab; int r = abs(a) - q * ab; q = q % m; for (int i = 0; i < k; i++) { r = r * 10; int d = r / ab; q = (q % (m / 10)) * 10 + d; r = r - d * ab; } return (a < 0) != (b < 0) ? -q : q; }',
-    // MOD and REM of floats. Direct3D divides by multiplying by 1 / b, so 199982 / 99991 can be just under 2,
-    // and what is left over has to be brought back between 0 and b.
-    cob_fmod: 'float cob_fmod(float a, float b) { float r = a - b * floor(a / b); if (b > 0.0) { if (r >= b) { r -= b; } if (r < 0.0) { r += b; } } else if (b < 0.0) { if (r <= b) { r -= b; } if (r > 0.0) { r += b; } } return r; }',
-    cob_frem: 'float cob_frem(float a, float b) { float r = a - b * trunc(a / b); float ab = abs(b); if (abs(r) >= ab) { r -= sign(r) * ab; } if (r != 0.0 && sign(r) != sign(a)) { r += sign(a) * ab; } return r; }',
     cob_fraw: 'int cob_fraw(float x, float m, int s, int r) { return r != 0 ? int(sign(x) * floor(abs(x) * m + 0.5)) : int(x * m); }',
   };
   intFn(f) { return { ABS: 'abs', MIN: 'min', MAX: 'max' }[f] ?? this.help(null, f); }
@@ -1681,7 +1678,7 @@ class Glsl extends Words {
       case 'FRACTION-PART': return `(${a[0]} - trunc(${a[0]}))`;
       // Whole numbers stay whole: a float has 24 bits, and these have 32.
       case 'MOD': case 'REM': if (!isFloat(e)) return `${this.help(null, e.f === 'MOD' ? 'cob_mod' : 'cob_rem')}(${e.args.map(x => this.ex(x, false)).join(', ')})`;
-        return `${this.help(null, e.f === 'MOD' ? 'cob_fmod' : 'cob_frem')}(${a.join(', ')})`;
+        return e.f === 'MOD' ? n('mod') : `(${a[0]} - ${a[1]} * trunc(${a[0]} / ${a[1]}))`;
       case 'MIN': case 'MAX': {
         const f = isFloat(e) || want, g = e.f.toLowerCase();
         return e.args.map(x => this.ex(x, f)).reduce((x, y) => `${g}(${x}, ${y})`);
