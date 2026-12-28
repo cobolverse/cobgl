@@ -22,9 +22,18 @@ before(async () => {
     const js = q.url.startsWith('/src/');
     res.writeHead(200, { 'content-type': js ? 'text/javascript' : 'text/html' }).end(js ? fs.readFileSync(new URL('.' + q.url, root)) : '<!doctype html><title>t</title>');
   }).listen(0);
-  browser = await chromium.launch({ ...options, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  // ANGLE=d3d11-warp draws through Direct3D 11, as most Windows machines do (WARP is Windows' own
+  // software one), whose shader compiler refuses things SwiftShader takes.
+  const angle = process.env.ANGLE ?? 'swiftshader';
+  browser = await chromium.launch({ ...options, args: ['--use-gl=angle', `--use-angle=${angle}`, '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
   page = await browser.newPage();
   await page.goto(`http://localhost:${server.address().port}/`);
+  const renderer = await page.evaluate(() => {
+    const gl = document.createElement('canvas').getContext('webgl2'), x = gl?.getExtension('WEBGL_debug_renderer_info');
+    return gl ? (x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) : 'no WebGL 2';
+  });
+  console.log(`# drawing with ${renderer}`);
+  if (/d3d11/.test(angle) && !/Direct3D11|D3D11/i.test(renderer)) throw new Error(`ANGLE=${angle}, and Chrome drew with ${renderer}`);
   await page.evaluate(async () => {
     const { createStage } = await import('/src/stage.js');
     window.stage = (w, h, o) => createStage(document.createElement('canvas'), { size: [w, h], fullPrecision: true, ...o });
@@ -334,4 +343,20 @@ test('direct: the screen\'s passes draw straight on the canvas, unless something
   assert.equal(got[0], true);
   assert.equal(got[1], Math.fround(Math.round(0.4 * 255) / 255));
   assert.equal(got[2], false);
+});
+
+// Night Shift's sign, which Chrome's GPU process crashed building on Direct3D 11 while DRAW-TEXT
+// tested the bounds that the IF round its CALL had tested already. The letters come out as they do
+// in JavaScript.
+test('a test that the IFs round it settle is made once, and the sign on the wall draws', { skip }, async () => {
+  const source = file('d3d/SIGN.cob'), [w, h] = [128, 96], values = { 'HALL-D': 1, 'LIGHTS-ON': 2, EXPOSURE: 1, 'SKY-B': 0.5, 'GROUND-B': 0.1 };
+  assert.doesNotMatch(compile(source).code, /LETTER_X >= 0\.0/);
+  const got = await page.evaluate(([src, w, h, values]) => { const s = stage(w, h); must(s.edit(src)); s.frame(values); return red(s); }, [source, w, h, values]);
+  const js = new Function(compile(source, { target: 'js' }).code)(), want = [];
+  Object.assign(js.L, Object.fromEntries(Object.entries(values).map(([k, v]) => [k.replace(/-/g, '_'), v])));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { js.L.PIXEL_X = x + 0.5; js.L.PIXEL_Y = y + 0.5; js.RUN(); want.push(js.L.OUT_R); }
+  const lit = want.filter(v => v > 1).length;
+  assert.ok(lit > 50 && lit < w * h / 4, `${lit} pixels of ink`);
+  // A float on the GPU may land a pixel the other side of a letter's edge.
+  assert.ok(got.filter((v, i) => (v > 1) !== (want[i] > 1)).length <= w * h / 200, 'the letters are where JavaScript puts them');
 });

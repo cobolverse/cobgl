@@ -742,6 +742,7 @@ const decimalText = (raw, s) => {
   return `${raw < 0 ? '-' : ''}${t.slice(0, -s)}.${t.slice(-s)}`;
 };
 const decimalsOf = e => e.src?.includes('.') ? e.src.split('.')[1].length : 0;
+const same = (f, g) => f.sym === g.sym && f.op === g.op && f.v === g.v;
 const unparen = e => e.k === 'paren' ? unparen(e.a) : e;
 const some = (e, f) => !!e && (f(e) || some(e.a, f) || some(e.b, f) || (e.args ?? []).some(x => some(x, f)));
 const hasV = e => some(e, x => x.k === 'ref' && !!x.sym.scale);
@@ -1357,6 +1358,7 @@ class Words extends Backend {
   }
   assign(to, e, rounded) {
     this.checkWrite(to);
+    this.forget(real(to.sym));
     const m = this.inBytes(to.sym);
     if (!m) return super.assign(to, e, rounded);
     this.line(`${this.store(to, this.rvalue(to, e, rounded))};`);
@@ -1479,12 +1481,97 @@ class Words extends Backend {
         const { unit, pin } = s;
         pin.forEach((x, i) => this.line(`${unit.pins[i]} = ${isFloat(x) ? this.toInt(this.ex(x, true)) : this.ex(x, false)};`));
         for (const [p, ref] of unit.copies ?? []) this.move(ref, { k: 'ref', sym: p, subs: [], tok: s.tok }, s.tok);
+        // What is known here is known where the callee starts: the facts every CALL of this copy has.
+        const here = this.known().map(({ sym, op, v }) => ({ sym, op, v }));
+        unit.entry = unit.entry ? unit.entry.filter(f => here.some(g => same(f, g))) : here;
         this.line(`call_${unit.prefix}();`);
+        this.forget();
         return;
       }
+      case 'if': {
+        const before = this.facts, { c, learnt } = this.settled(s.c);
+        this.line(c ? `if (${this.cond(c)}) {` : '{');
+        this.facts = [...before, ...learnt.map(f => this.remember(f))]; this.body(s.then); this.facts = before;
+        if (s.other && c) { this.line('} else {'); this.body(s.other); }
+        this.line('}');
+        return;
+      }
+      case 'evaluate': {
+        const before = this.facts;
+        for (const [i, a] of s.arms.entries()) {
+          const { c, learnt } = this.settled(a.c);
+          this.line(`${i ? '} else ' : ''}${c ? `if (${this.cond(c)}) ` : ''}{`);
+          this.facts = [...before, ...learnt.map(f => this.remember(f))]; this.body(a.body); this.facts = before;
+          if (!c) { this.line('}'); return; }
+        }
+        if (s.other) { this.line('} else {'); this.body(s.other); }
+        this.line('}');
+        return;
+      }
+      // A loop comes round again, so nothing known before it holds inside. What it writes is
+      // forgotten outside too.
+      case 'loop': { const before = this.facts; this.facts = []; super.st(s); this.facts = before; return; }
+      case 'call': super.st(s); this.forget(); return;
     }
     super.st(s);
   }
+
+  /* ---- tests already made
+   * Inside IF X > 0 AND X < 4, a test of X >= 0 is true. Direct3D 11's shader compiler crashes on some
+   * programs that make such a test again, as DRAW-TEXT does after Night Shift had tested the same bounds
+   * round its CALL, so cobgl doesn't make it: a test that the IFs round it settle is dropped. A fact is
+   * a number, unsubscripted, against a constant; it holds until something writes the number, and a
+   * loop, a PERFORM or a CALL forgets them all. */
+  fact(c) {
+    if (c.k !== 'rel') return null;
+    let a = unparen(c.a), b = unparen(c.b), op = c.op, v = this.constant(b);
+    if (v === null) { [a, b] = [b, a]; v = this.constant(b); op = { '<': '>', '>': '<', '<=': '>=', '>=': '<=' }[op] ?? op; }
+    if (v === null || a.k !== 'ref' || a.subs.length || a.rm) return null;
+    let sym = a.sym;
+    while (sym.alias) { if (sym.alias.subs.length) return null; sym = sym.alias.sym; }
+    if (sym.kids.length || sym.scale || sym.occurs || this.inBytes(a.sym) || this.inBytes(sym)) return null;
+    // A whole number is compared as a whole number only with a whole number.
+    if (sym.type === 'int') { if (!Number.isInteger(v) || isFloat(b)) return null; }
+    else if (sym.type === 'float') v = this.f32 ? Math.fround(v) : v;
+    else return null;
+    return { sym, op, v };
+  }
+  constant(e) {
+    e = unparen(e);
+    if (e.k === 'num' || e.k === 'const') return typeof e.v === 'number' && !e.fig ? e.v : null;
+    if (e.k === 'neg') { const v = this.constant(e.a); return v === null ? null : -v; }
+    if (e.k === 'fn' && e.f === 'LENGTH') { try { const n = Number(this.textFn(e)); return Number.isInteger(n) ? n : null; } catch { return null; } }
+    return null;
+  }
+  // Whether what is known makes f true.
+  implied(f) {
+    return this.known().some(g => {
+      if (g.sym !== f.sym) return false;
+      switch (f.op) {
+        case '>': return (g.op === '>' && g.v >= f.v) || ((g.op === '>=' || g.op === '==') && g.v > f.v);
+        case '>=': return ['>', '>=', '=='].includes(g.op) && g.v >= f.v;
+        case '<': return (g.op === '<' && g.v <= f.v) || ((g.op === '<=' || g.op === '==') && g.v < f.v);
+        case '<=': return ['<', '<=', '=='].includes(g.op) && g.v <= f.v;
+        case '==': return g.op === '==' && g.v === f.v;
+        case '!=': return (g.op === '!=' && g.v === f.v) || (g.op === '==' && g.v !== f.v)
+          || (g.op === '>' && g.v >= f.v) || (g.op === '>=' && g.v > f.v) || (g.op === '<' && g.v <= f.v) || (g.op === '<=' && g.v < f.v);
+      }
+      return false;
+    });
+  }
+  // A condition without the tests that are known to be true (null if that is all of them), and what it shows.
+  settled(c) {
+    if (!this.facts) return { c, learnt: [] };
+    const parts = [], flat = x => x.k === 'and' ? (flat(x.a), flat(x.b)) : parts.push(x);
+    flat(c);
+    const facts = parts.map(x => this.fact(x));
+    const keep = parts.filter((x, i) => !facts[i] || !this.implied(facts[i]));
+    return { c: keep.length ? keep.reduce((a, b) => ({ k: 'and', a, b })) : null, learnt: facts.filter(Boolean) };
+  }
+  remember(f) { const g = { ...f }; this.ever.push(g); return g; }
+  known() { return this.facts?.filter(f => !f.dead) ?? []; }
+  // Something wrote sym, or, with no sym, anything might have been written.
+  forget(sym) { if (!this.facts) return; for (const f of this.ever) if (!sym || f.sym === sym) f.dead = true; }
   move(e, t, tok) {
     const a = e.k === 'ref' ? e : null, group = t.sym.kids.length > 0;
     if (this.isText(t)) return this.moveText(e, t, tok);
@@ -1501,14 +1588,20 @@ class Words extends Backend {
 
   /* ---- putting the output together */
   // A program as functions: one for each paragraph, and one that starts it as a CALL does.
+  // Callers are written first, so that a callee knows what every CALL of it has tested already,
+  // and put after their callees, which GLSL wants declared first.
   functions() {
-    this.out = [];
-    for (const { ps, head, order } of this.units) {
-      this.ps = ps; this.head = head;
+    const parts = [];
+    for (const { ps, head, order } of [...this.units].reverse()) {
+      this.ps = ps; this.head = head; this.out = [];
+      const again = order.some(p => p.body.some(function performs(s) { return (s.k === 'call' && s.name === head.first) || [s.then, s.other, s.body, ...(s.arms ?? []).map(a => a.body)].some(b => b?.some(performs)); }));
       for (const p of order) {
-        this.para = p.name;
+        this.para = p.name; this.ever = [];
+        this.facts = p.name === head.first && !again ? (ps.entry ?? []).map(f => this.remember(f)) : [];
         this.line(`${this.voidDecl} ${this.fnName(p.name)}() {`); this.body(p.body); this.line('}'); this.line('');
       }
+      this.facts = undefined;
+      parts.unshift(this.out);
       if (!ps.prefix) continue;
       this.line(`${this.voidDecl} call_${ps.prefix}() {`); this.depth++;
       const own = this.shared.get(head.name);
@@ -1516,8 +1609,9 @@ class Words extends Backend {
       this.line(`${this.fnName(head.first)}();`);
       this.depth--; this.line('}'); this.line('');
     }
-    const code = this.out; this.out = [];
-    return code;
+    ({ ps: this.ps, head: this.head } = this.units.at(-1));
+    this.out = [];
+    return parts.flat();
   }
   // Every 01 that has storage of its own, over all the programs.
   storage() {
@@ -1568,7 +1662,7 @@ const kind = l => l.type === 'float' ? l.usage : l.type === 'alnum' ? `X${l.byte
 const words = buf => Array.from(new Int32Array(buf.buffer, buf.byteOffset, buf.byteLength >> 2));
 
 class Glsl extends Words {
-  intDecl = 'int'; boolDecl = 'bool'; voidDecl = 'void';
+  intDecl = 'int'; boolDecl = 'bool'; voidDecl = 'void'; f32 = true;
   dialect(t) { return t; }
   toFloat(s) { return `float(${s})`; }
   toInt(s) { return `int(${s})`; }
