@@ -37,12 +37,19 @@
        01 SCAN-TEXT           PIC X(24)
                               VALUE "GET /pot-3 HTTP/1.1;x".
        01 STOP-BYTE           PIC X VALUE ";".
+      * A literal that runs to column 72 goes on after the quote on
+      * the next line, and a word that is cut goes on from its first
+      * character there.
+       01 LONG-TEXT           PIC X(72) VALUE "The quick brown fox jumps
+      -    " over the lazy dog".
        01 SCAN-REC.
           05 SR-AT            BINARY-LONG VALUE 1.
           05 SR-TEXT          PIC X(8) VALUE "abc!def".
        PROCEDURE DIVISION.
        FIRST-PARA.
            DISPLAY "[" GREETING "]"
+           DISPLAY "[" LONG-TE
+      -        XT "]"
            MOVE GREETING TO SHORT-ONE
            DISPLAY "[" SHORT-ONE "]"
            MOVE "wor" TO GREETING(7:3)
