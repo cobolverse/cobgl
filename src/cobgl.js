@@ -1367,6 +1367,7 @@ class Words extends Backend {
   }
   // MOVE, COMPUTE and the rest into an edited picture: the number, with as many decimals as the picture has.
   editTo(t, e, rounded) {
+    this.checkWrite(t);
     const sym = t.sym, ed = sym.edit, q = unparen(e);
     const as = { ...t, sym: { ...sym, type: 'int', digits: ed.digits, scale: ed.scale || undefined, signed: true, kids: [], edit: undefined } };
     const v = this.rvalue(as, e, rounded), m = this.inBytes(sym), put = `${this.editor(m, ed)}(${this.at(this.place(t))}, ${v});`;
@@ -1442,7 +1443,6 @@ class Words extends Backend {
   }
   assign(to, e, rounded) {
     this.checkWrite(to);
-    if (to.sym.edit && !to.rm) return this.editTo(to, e, rounded);
     const m = this.inBytes(to.sym);
     if (!m) return super.assign(to, e, rounded);
     this.line(`${this.store(to, this.rvalue(to, e, rounded))};`);
@@ -1548,7 +1548,10 @@ class Words extends Backend {
   st(s) {
     this.tok = s.tok;
     switch (s.k) {
-      case 'set': if (s.e.k === 'str' || s.to.some(t => this.isText(t) && !(t.sym.edit && !t.rm))) { for (const t of s.to) { if (s.e.k !== 'str') throw new CobolError(`${t.sym.name} is text, and this puts a number there.`, s.tok); this.moveText(s.e, t, s.tok); } return; } break;
+      case 'set': if (s.to.some(t => t.sym.edit && !t.rm) && s.e.k !== 'str') {
+        for (const t of s.to) if (t.sym.edit && !t.rm) this.editTo(t, s.e, t.rounded); else { this.scalar(t); this.assign(t, s.e, t.rounded); }
+        return;
+      } else if (s.e.k === 'str' || s.to.some(t => this.isText(t))) { for (const t of s.to) { if (s.e.k !== 'str') throw new CobolError(`${t.sym.name} is text, and this puts a number there.`, s.tok); this.moveText(s.e, t, s.tok); } return; } break;
       case 'move': for (const t of s.to) this.move(s.e, t, s.tok); return;
       case 'corr': if (s.op === 'MOVE') {
         for (const t of s.to) {
@@ -1573,7 +1576,7 @@ class Words extends Backend {
   }
   move(e, t, tok) {
     const a = e.k === 'ref' ? e : null, group = t.sym.kids.length > 0;
-    if (t.sym.edit && !t.rm && !this.isText(e)) { if (a) this.scalar(a); return this.assign(t, e); }
+    if (t.sym.edit && !t.rm && !this.isText(e)) { if (a) this.scalar(a); return this.editTo(t, e); }
     if (this.isText(t)) return this.moveText(e, t, tok);
     if (!group) {
       if (this.isText(e)) throw new CobolError(`${t.sym.name} is a number, and this moves text to it.`, tok);
