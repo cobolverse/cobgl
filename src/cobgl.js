@@ -743,7 +743,8 @@ const decimalText = (raw, s) => {
   const t = String(Math.abs(raw)).padStart(s + 1, '0');
   return `${raw < 0 ? '-' : ''}${t.slice(0, -s)}.${t.slice(-s)}`;
 };
-const decimalsOf = e => e.src?.includes('.') ? e.src.split('.')[1].length : 0;
+// 0.0006000 has four decimals that count: trailing zeros change nothing but how big the number looks.
+const decimalsOf = e => e.src?.includes('.') ? e.src.split('.')[1].replace(/0+$/, '').length : 0;
 const unparen = e => e.k === 'paren' ? unparen(e.a) : e;
 const some = (e, f) => !!e && (f(e) || some(e.a, f) || some(e.b, f) || (e.args ?? []).some(x => some(x, f)));
 const hasV = e => some(e, x => x.k === 'ref' && !!x.sym.scale);
@@ -779,15 +780,20 @@ class Backend {
   // A whole-number expression, exactly: its code, how many decimals it has, and how big it can get.
   fixed(e) {
     switch (e.k) {
-      case 'num': case 'const': { const s = decimalsOf(e), raw = scaled(e.v, s); return { code: this.num(raw, false), s, max: Math.abs(raw), raw }; }
+      case 'num': case 'const': { const s = decimalsOf(e), raw = scaled(e.v, s); return this.literal_(raw, s); }
       case 'ref': return { code: this.raw(e), s: e.sym.scale ?? 0, max: 10 ** (e.sym.digits ?? NATIVE_DIGITS[e.sym.bytes] ?? 19) - 1 };
       case 'paren': { const a = this.fixed(e.a); return { ...a, code: `(${a.code})` }; }
-      case 'neg': { const a = this.fixed(e.a); return a.raw !== undefined ? { ...a, code: this.num(-a.raw, false), raw: -a.raw } : { ...a, code: `(-${a.code})` }; }
+      case 'neg': {
+        const a = this.fixed(e.a);
+        if (a.raw !== undefined) return this.literal_(-a.raw, a.s);
+        return { ...a, code: a.w ? `${this.wfn('w_neg')}(${a.code})` : `(-${a.code})` };
+      }
       case 'fn': {
         const xs = e.args.map(x => this.fixed(x));
-        if (e.f === 'ABS') return { ...xs[0], code: `${this.intFn('ABS')}(${xs[0].code})` };
-        const s = Math.max(...xs.map(x => x.s)), all = xs.map(x => this.align(x, s));
-        return { code: all.map(x => x.code).reduce((a, b) => `${this.intFn(e.f)}(${a}, ${b})`), s, max: Math.max(...all.map(x => x.max)) };
+        if (e.f === 'ABS') return { ...xs[0], code: xs[0].w ? `${this.wfn('w_abs')}(${xs[0].code})` : `${this.intFn('ABS')}(${xs[0].code})` };
+        const s = Math.max(...xs.map(x => x.s)), all = xs.map(x => this.align(x, s)), max = Math.max(...all.map(x => x.max));
+        if (all.some(x => x.w)) return { code: all.map(x => this.wide(x)).reduce((a, b) => `${this.wfn(e.f === 'MIN' ? 'w_min' : 'w_max')}(${a}, ${b})`), s, max, w: true };
+        return { code: all.map(x => x.code).reduce((a, b) => `${this.intFn(e.f)}(${a}, ${b})`), s, max };
       }
       case 'bin': {
         if (e.op === '/') throw new CobolError('A division inside a bigger expression with decimals in it can\'t be worked out exactly. Divide on its own first, as in COMPUTE Q = A / B, and use Q.', this.tok);
@@ -800,38 +806,86 @@ class Backend {
         }
         const a = this.fixed(e.a), b = this.fixed(e.b);
         if (e.op === '*') return this.times(a, b);
-        const s = Math.max(a.s, b.s), x = this.align(a, s), y = this.align(b, s);
-        return { code: `(${x.code} ${e.op} ${y.code})`, s, max: this.check(x.max + y.max) };
+        const s = Math.max(a.s, b.s), x = this.align(a, s), y = this.align(b, s), max = this.check(x.max + y.max);
+        if (max > this.limit) return { code: `${this.wfn(e.op === '+' ? 'w_add' : 'w_sub')}(${this.wide(x)}, ${this.wide(y)})`, s, max, w: true };
+        return { code: `(${x.code} ${e.op} ${y.code})`, s, max };
       }
     }
   }
-  times(a, b) { return { code: `(${a.code} * ${b.code})`, s: a.s + b.s, max: this.check(a.max * b.max) }; }
+  // A number written in the program, whole or wide.
+  literal_(raw, s) {
+    const max = Math.abs(raw);
+    if (max <= this.limit) return { code: this.num(raw, false), s, max, raw };
+    this.check(max);
+    const h = Math.trunc(raw / 1e9);
+    return { code: `${this.wfn('w_v')}(${h}, ${raw - h * 1e9})`, s, max, raw, w: true };
+  }
+  times(a, b) {
+    const s = a.s + b.s, max = this.check(a.max * b.max);
+    if (max <= this.limit) return { code: `(${a.code} * ${b.code})`, s, max };
+    // A wide number times one of up to nine digits.
+    if (a.w || a.max > b.max) [a, b] = [b, a];
+    if (a.w || a.max >= 1e9) throw new CobolError(`This multiplies two numbers of more than nine digits, and ${this.room}. Give the items fewer digits.`, this.tok);
+    return { code: `${this.wfn('w_mul')}(${this.wide(b)}, ${a.code})`, s, max, w: true };
+  }
   // The same number with s decimals.
   align(x, s) {
     if (x.s >= s) return x;
-    const m = 10 ** (s - x.s), max = this.check(x.max * m);
-    return x.raw !== undefined ? { code: this.num(x.raw * m, false), s, max, raw: x.raw * m } : { code: `(${x.code} * ${this.num(m, false)})`, s, max };
+    let m = 10 ** (s - x.s), max = this.check(x.max * m);
+    if (x.raw !== undefined) return this.literal_(x.raw * m, s);
+    if (max <= this.limit) return { code: `(${x.code} * ${this.num(m, false)})`, s, max };
+    let code = this.wide(x);
+    for (; m > 1e8; m /= 1e8) code = `${this.wfn('w_mul')}(${code}, 100000000)`;
+    if (m > 1) code = `${this.wfn('w_mul')}(${code}, ${m})`;
+    return { code, s, max, w: true };
   }
-  // Every number along the way has to fit in a whole number.
+  /* ---- wide numbers
+   * A GPU's whole numbers have 32 bits, and GLSL ES has no longer ones, so a number of ten to eighteen
+   * digits along the way is two of them: ivec2(hi, lo) is hi * 10^9 + lo, both with the number's sign.
+   * The helpers are written once, and JavaScript runs them as they are, so the GnuCOBOL test checks
+   * the GPU's arithmetic too. Items still hold nine digits; an answer too big for its item loses the
+   * digits on the left, as COBOL's do. The C target has 64-bit numbers and needs none of this. */
+  wide(x) { return x.w ? x.code : `${this.wfn('w_n')}(${x.code})`; }
+  wfn(name) { if (!this.wideLimit) throw new CobolError(`This needs numbers of more than ${String(this.limit).length - 1} digits along the way.`, this.tok); return this.help(null, name); }
+  // A wide number in an item: cut to the item's digits if it might not fit.
+  narrow(x, sym) {
+    if (!x.w) return x.code;
+    if (x.max <= this.limit) return `${this.wfn('w_int')}(${x.code})`;
+    const d = sym?.digits;
+    if (!d || d > 9) throw new CobolError(`${sym ? `${sym.name} has ${d ?? 'no'} digits` : 'This answer has more than nine digits'}, and a GPU's items hold nine. The C target holds 18.`, this.tok);
+    return `${this.wfn('w_cut')}(${x.code}, ${this.num(10 ** d, false)})`;
+  }
+  // x / 10^k, cut toward zero or rounded half away from it.
+  wshift(x, k, rounded) {
+    let code = this.wide(x), rest = rounded ? k - 1 : k;
+    for (; rest > 8; rest -= 8) code = `${this.wfn('w_divn')}(${code}, 100000000)`;
+    if (rest > 0) code = `${this.wfn('w_divn')}(${code}, ${this.num(10 ** rest, false)})`;
+    if (rounded) code = `${this.wfn('w_round10')}(${code})`;
+    return { code, s: x.s - k, max: Math.ceil(x.max / 10 ** k), w: true };
+  }
+  // Every number along the way has to fit in a whole number, or in two.
   check(max) {
-    if (max > this.limit) {
-      const digits = String(Math.round(max)).length;
+    if (max > (this.wideLimit ?? this.limit)) {
+      const digits = Math.floor(Math.log10(max)) + 1;
       throw new CobolError(`This needs numbers of ${digits} digits along the way, and ${this.room}. Give the items fewer digits, or use COMP-1 where it doesn't have to be exact.`, this.tok);
     }
     return max;
   }
-  limit = 2147483647; room = 'a GPU\'s whole numbers hold 9';
+  limit = 2147483647; wideLimit = 999999999999999999; room = 'cobgl works to 18 on a GPU';
   // What to store in an item: a float, or a whole number that has as many decimals as the item.
   rvalue(to, e, rounded) {
     const sym = to.sym, t = sym.scale ?? 0;
     if (sym.type === 'float') {
-      if (hasV(e) && exactly(e) && !hasDiv(e)) { const x = this.fixed(e); return x.s ? `(${this.toFloat(x.code)} / ${this.num(10 ** x.s, true)})` : this.toFloat(x.code); }
+      if (hasV(e) && exactly(e) && !hasDiv(e)) {
+        const x = this.fixed(e), f = x.w ? `${this.wfn('w_float')}(${x.code})` : this.toFloat(x.code);
+        return x.s ? `(${f} / ${this.num(10 ** x.s, true)})` : f;
+      }
       return this.ex(e, true);
     }
     if (t || hasV(e)) {
       const q = unparen(e);
       if (q.k === 'bin' && q.op === '/' && exactly(q.a) && exactly(q.b)) return this.divide(to, q, t, rounded);
-      if (q.k === 'bin' && q.op === '*' && exactly(q)) return this.product(q, t, rounded);
+      if (q.k === 'bin' && q.op === '*' && exactly(q)) return this.product(q, t, rounded, sym);
       if (exactly(e)) return this.rescale(this.fixed(e), t, rounded, sym);
       // A float on the way: cut, or rounded away from zero, as GnuCOBOL does.
       return `${this.intFn('cob_fraw')}(${this.ex(e, true)}, ${this.num(10 ** t, true)}, ${t}, ${rounded ? 1 : 0})`;
@@ -843,19 +897,22 @@ class Backend {
     // MOVE 1234567 TO an item of three whole digits keeps 567, as COBOL does, and 567.00 fits where 1234567.00 might not.
     if (x.s < t && x.max * 10 ** (t - x.s) > this.limit && sym?.digits) {
       const m = 10 ** (sym.digits - t + x.s);
-      if (m - 1 < x.max) x = { code: `${this.intFn('cob_cut')}(${x.code}, ${this.num(m, false)})`, s: x.s, max: m - 1 };
+      if (m - 1 < x.max && (!x.w || m <= 1e9)) x = { code: x.w ? `${this.wfn('w_cut')}(${x.code}, ${this.num(m, false)})` : `${this.intFn('cob_cut')}(${x.code}, ${this.num(m, false)})`, s: x.s, max: m - 1 };
     }
-    if (x.s <= t) return this.align(x, t).code;
+    if (x.s <= t) return this.narrow(this.align(x, t), sym);
+    if (x.w) return this.narrow(this.wshift(x, x.s - t, rounded), sym);
     const m = this.num(10 ** (x.s - t), false);
     return `${this.intFn(rounded ? 'cob_round' : 'cob_sdiv')}(${x.code}, ${m})`;
   }
   // A * B, where the product would be too big but what is kept of it isn't, as in money times a rate:
   // the part of A over the decimals that are dropped, times B, plus what is left of A times B, cut.
-  product(q, t, rounded) {
-    const a = this.fixed(q.a), b = this.fixed(q.b), d = a.s + b.s - t - (rounded ? 1 : 0);
-    if (a.max * b.max <= this.limit || d <= 0) return this.rescale(this.times(a, b), t, rounded);
-    const m = 10 ** d;
-    this.check(Math.ceil(a.max / m) * b.max + b.max); this.check((m - 1) * b.max);
+  // Where that doesn't fit either, the product is wide.
+  product(q, t, rounded, sym) {
+    const a = this.fixed(q.a), b = this.fixed(q.b), d = a.s + b.s - t - (rounded ? 1 : 0), m = 10 ** d;
+    if (a.max * b.max <= this.limit || d <= 0 || a.w || b.w || Math.ceil(a.max / m) * b.max + b.max > this.limit || (m - 1) * b.max > this.limit) {
+      if (!this.wideLimit) { this.check(Math.ceil(a.max / m) * b.max + b.max); this.check((m - 1) * b.max); }
+      return this.rescale(this.times(a, b), t, rounded, sym);
+    }
     const v = `${this.intFn('cob_mulcut')}(${a.code}, ${b.code}, ${this.num(m, false)})`;
     return rounded ? `${this.intFn('cob_round')}(${v}, 10)` : v;
   }
@@ -863,10 +920,24 @@ class Backend {
   divide(to, q, t, rounded) {
     const a = this.fixed(q.a), b = this.fixed(q.b), k = t + b.s - a.s + (rounded ? 1 : 0), div = this.intFn('cob_sdiv');
     let top = a.code, v;
+    // By a power of ten, which only moves the point.
+    const n = b.raw > 0 && /^10*$/.test(String(b.raw)) ? String(b.raw).length - 1 - b.s : -1;
+    if (n >= 0) return this.rescale({ ...a, s: a.s + n, raw: undefined }, t, rounded, to.sym);
+    if (b.w) throw new CobolError(`This divides by a number of more than nine digits, and ${this.room}. Give the items fewer digits.`, this.tok);
+    // ROUNDED wants a digit more than the item has, and an item of nine has no room for it in one whole number.
+    const longer = rounded && k > 0 && a.max * 10 ** k > this.limit && (to.sym.digits ?? 18) + 1 > String(this.limit).length - 1;
+    if (a.w || (longer && this.wideLimit && a.max * 10 ** k <= this.wideLimit)) {
+      // A wide number over one of up to eight digits, a digit at a time.
+      if (b.max * 10 > this.limit) throw new CobolError(`This divides a number of more than nine digits by one of nine, and a GPU's whole numbers hold the one digit more that long division needs. Give the divisor fewer digits.`, this.tok);
+      const x = k > 0 ? this.align(a, a.s + k) : k < 0 ? this.wshift(a, -k, false) : a;
+      let w = { code: `${this.wfn('w_divn')}(${this.wide(x)}, ${b.code})`, s: t, max: x.max, w: true };
+      if (rounded) w = { ...w, code: `${this.wfn('w_round10')}(${w.code})`, max: Math.ceil(w.max / 10) };
+      return `(${b.code} != 0 ? ${this.narrow(w, to.sym)} : ${this.raw(to)})`;
+    }
     if (k > 0 && a.max * 10 ** k > this.limit) {
       // Long division, a digit at a time, so that A times 10^k needn't fit. The answer keeps as many digits
       // as the item has, the ones on the right, which is what COBOL keeps of an answer too big for it.
-      this.check(b.max * 10);
+      if (b.max * 10 > this.limit) throw new CobolError(`This needs numbers of ${String(Math.round(b.max * 10)).length} digits along the way, and long division here holds ${String(this.limit).length - 1}. Give the divisor fewer digits.`, this.tok);
       const keep = Math.min(to.sym.digits ?? 18, String(this.limit).length - 1) + (rounded ? 1 : 0);
       v = `${this.intFn('cob_divk')}(${a.code}, ${b.code}, ${k}, ${this.num(10 ** Math.min(keep, String(this.limit).length - 1), false)})`;
     } else {
@@ -913,8 +984,9 @@ class Backend {
       case 'rel': {
         // Decimals compare exactly, at the same number of decimals.
         if ((hasV(c.a) || hasV(c.b)) && exactly(c.a) && exactly(c.b) && !hasDiv(c.a) && !hasDiv(c.b)) {
-          const a = this.fixed(c.a), b = this.fixed(c.b), s = Math.max(a.s, b.s);
-          return `${this.align(a, s).code} ${c.op} ${this.align(b, s).code}`;
+          const a = this.fixed(c.a), b = this.fixed(c.b), s = Math.max(a.s, b.s), x = this.align(a, s), y = this.align(b, s);
+          if (x.w || y.w) return `${this.wfn('w_cmp')}(${this.wide(x)}, ${this.wide(y)}) ${c.op} 0`;
+          return `${x.code} ${c.op} ${y.code}`;
         }
         const w = isFloat(c.a) || isFloat(c.b); return `${this.ex(c.a, w)} ${c.op} ${this.ex(c.b, w)}`;
       }
@@ -1049,8 +1121,36 @@ const HELPERS = {
   p: m => `int ${m.id}_p(int at, int n, int sg) { int v = 0; int o = (n & 1) ^ 1; for (int k = 0; k < n; k++) { int q = k + o; v = v * 10 + ((${m.id}_b(at + (q >> 1)) >> ((q & 1) == 0 ? 4 : 0)) & 15); } return sg != 0 && (${m.id}_b(at + (n >> 1)) & 15) == 13 ? -v : v; }`,
   pp: m => `void ${m.id}_pp(int at, int n, int sg, int v) { int x = v < 0 ? -v : v; int low = sg == 0 ? 15 : v < 0 ? 13 : 12; for (int k = n >> 1; k >= 0; k--) { ${m.id}_pb(at + k, low | (k == 0 && (n & 1) == 0 ? 0 : (x % 10) << 4)); x = cob_div(x, 10); low = x % 10; x = cob_div(x, 10); } }`,
 };
+// Wide numbers, ivec2(hi, lo) for hi * 10^9 + lo, both with the number's sign (see Backend.wide).
+// Written in the part of GLSL that JavaScript runs too, and no number along the way passes 2^31.
+const WIDE = {
+  w_v: '',
+  w_norm: 'ivec2 w_norm(int h, int l) { int q = cob_div(l, 1000000000); h = h + q; l = l - q * 1000000000; if (h > 0 && l < 0) { h = h - 1; l = l + 1000000000; } if (h < 0 && l > 0) { h = h + 1; l = l - 1000000000; } return w_v(h, l); }',
+  w_n: 'ivec2 w_n(int v) { return w_norm(0, v); }',
+  w_neg: 'ivec2 w_neg(ivec2 a) { return w_v(-a.x, -a.y); }',
+  w_add: 'ivec2 w_add(ivec2 a, ivec2 b) { return w_norm(a.x + b.x, a.y + b.y); }',
+  w_sub: 'ivec2 w_sub(ivec2 a, ivec2 b) { return w_norm(a.x - b.x, a.y - b.y); }',
+  w_cmp: 'int w_cmp(ivec2 a, ivec2 b) { return a.x != b.x ? (a.x < b.x ? -1 : 1) : a.y != b.y ? (a.y < b.y ? -1 : 1) : 0; }',
+  w_abs: 'ivec2 w_abs(ivec2 a) { return a.x < 0 || a.y < 0 ? w_neg(a) : a; }',
+  w_min: 'ivec2 w_min(ivec2 a, ivec2 b) { return w_cmp(a, b) <= 0 ? a : b; }',
+  w_max: 'ivec2 w_max(ivec2 a, ivec2 b) { return w_cmp(a, b) >= 0 ? a : b; }',
+  w_int: 'int w_int(ivec2 a) { return a.x * 1000000000 + a.y; }',
+  w_cut: 'int w_cut(ivec2 a, int m) { return cob_cut(a.y, m); }',
+  w_float: 'float w_float(ivec2 a) { return float(a.x) * 1000000000.0 + float(a.y); }',
+  // x times m, both under 10^9 and neither negative, in groups of three digits.
+  w_mul9: 'ivec2 w_mul9(int x, int m) { int x0 = x % 1000; int x1 = cob_div(x, 1000) % 1000; int x2 = cob_div(x, 1000000); int m0 = m % 1000; int m1 = cob_div(m, 1000) % 1000; int m2 = cob_div(m, 1000000); int c0 = x0 * m0; int c1 = x1 * m0 + x0 * m1 + cob_div(c0, 1000); int c2 = x2 * m0 + x1 * m1 + x0 * m2 + cob_div(c1, 1000); int c3 = x2 * m1 + x1 * m2 + cob_div(c2, 1000); int c4 = x2 * m2 + cob_div(c3, 1000); return w_v(c4 * 1000 + c3 % 1000, (c2 % 1000) * 1000000 + (c1 % 1000) * 1000 + c0 % 1000); }',
+  w_mul: 'ivec2 w_mul(ivec2 a, int m) { int am = m < 0 ? -m : m; ivec2 p = w_mul9(a.y < 0 ? -a.y : a.y, am); ivec2 q = w_mul9(a.x < 0 ? -a.x : a.x, am); ivec2 r = w_norm(p.x + q.y, p.y); return (a.x < 0 || a.y < 0) != (m < 0) ? w_neg(r) : r; }',
+  // Long division by d, a digit at a time: d * 10 has to fit.
+  w_divn: 'ivec2 w_divn(ivec2 a, int d) { int ad = d < 0 ? -d : d; int h = a.x < 0 ? -a.x : a.x; int l = a.y < 0 ? -a.y : a.y; int qh = cob_div(h, ad); int r = h - qh * ad; int ql = 0; int p = 100000000; for (int i = 0; i < 9; i++) { r = r * 10 + cob_div(l, p) % 10; int g = cob_div(r, ad); ql = ql * 10 + g; r = r - g * ad; p = cob_div(p, 10); } return (a.x < 0 || a.y < 0) != (d < 0) ? w_v(-qh, -ql) : w_v(qh, ql); }',
+  w_round10: 'ivec2 w_round10(ivec2 a) { ivec2 q = w_divn(a, 10); int r = a.y < 0 ? -a.y : a.y; return r % 10 < 5 ? q : a.x < 0 || a.y < 0 ? w_add(q, w_v(0, -1)) : w_add(q, w_v(0, 1)); }',
+};
+// What JavaScript makes of them: an ivec2 is an object with x and y.
+const wideJs = t => t ? t.replace(/^(?:ivec2|int|float) (\w+)\(([^)]*)\)/, (_, n, a) => `function ${n}(${a.replace(/\b(?:ivec2|int) /g, '')})`)
+  .replace(/\b(?:ivec2|int) (?=\w+ =)/g, 'let ').replace(/\bfloat\(/g, '(') : 'function w_v(x, y) { return { x, y }; }';
+
 // Which helper needs which, so that each is declared before it is used.
-const NEEDS = { cob_round: ['cob_sdiv'], cob_cut: ['$div'], l1: ['b'], l2: ['b'], l4: ['b'], b2: ['b'], b4: ['b'], d: ['b'], p: ['b'], pl2: ['pb'], pl4: ['pb'], pb2: ['pb'], pb4: ['pb'], pd: ['b', 'pb', '$div'], pp: ['pb', '$div'] };
+const NEEDS = { w_norm: ['$div', 'w_v'], w_n: ['w_norm'], w_neg: ['w_v'], w_add: ['w_norm'], w_sub: ['w_norm'], w_min: ['w_cmp'], w_max: ['w_cmp'], w_abs: ['w_neg'],
+  w_cut: ['cob_cut'], w_mul9: ['$div', 'w_v'], w_mul: ['w_mul9', 'w_norm', 'w_neg'], w_divn: ['$div', 'w_v'], w_round10: ['w_divn', 'w_add'], cob_round: ['cob_sdiv'], cob_cut: ['$div'], l1: ['b'], l2: ['b'], l4: ['b'], b2: ['b'], b4: ['b'], d: ['b'], p: ['b'], pl2: ['pb'], pl4: ['pb'], pb2: ['pb'], pb4: ['pb'], pd: ['b', 'pb', '$div'], pp: ['pb', '$div'] };
 
 // How many bytes an item takes, as GnuCOBOL counts them.
 function byteSize(it) {
@@ -1339,6 +1439,7 @@ class Words extends Backend {
     cob_mulcut: 'int cob_mulcut(int x, int y, int m) { int ax = abs(x); int ay = abs(y); int hi = ax / m; int v = hi * ay + ((ax - hi * m) * ay) / m; return (x < 0) != (y < 0) ? -v : v; }',
     cob_divk: 'int cob_divk(int a, int b, int k, int m) { int ab = abs(b); int q = abs(a) / ab; int r = abs(a) - q * ab; q = q % m; for (int i = 0; i < k; i++) { r = r * 10; int d = r / ab; q = (q % (m / 10)) * 10 + d; r = r - d * ab; } return (a < 0) != (b < 0) ? -q : q; }',
     cob_fraw: 'int cob_fraw(float x, float m, int s, int r) { return r != 0 ? int(sign(x) * floor(abs(x) * m + 0.5)) : int(x * m); }',
+    ...WIDE, w_v: 'ivec2 w_v(int h, int l) { return ivec2(h, l); }',
   };
   intFn(f) { return { ABS: 'abs', MIN: 'min', MAX: 'max' }[f] ?? this.help(null, f); }
   // Reads go through a parameter to the caller's item.
@@ -1897,7 +1998,8 @@ class Js extends Words {
     // A float to a decimal: GnuCOBOL cuts the binary fraction exactly, so 2.9, which is 2.8999..., is 2.89.
     cob_fraw: 'function cob_fraw(x, m, s, r) { if (!(Math.abs(x) < 1e21)) return Math.trunc(x * m); const [a, b] = Math.abs(x).toFixed(100).split(\'.\'); let v = Number(a + b.slice(0, s)); if (r && b[s] >= \'5\') v++; return x < 0 ? -v : v; }',
     // What the page put in L, as the whole number a decimal item holds.
-    cob_scaled: `const cob_scaled = ${scaled.toString().replace(/^function scaled/, 'function')};` };
+    cob_scaled: `const cob_scaled = ${scaled.toString().replace(/^function scaled/, 'function')};`,
+    ...Object.fromEntries(Object.entries(WIDE).map(([k, v]) => [k, wideJs(v)])) };
   intFn(f) { return { ABS: 'Math.abs', MIN: 'Math.min', MAX: 'Math.max' }[f] ?? this.help(null, f); }
   toFloat(s) { return s; }
   toInt(s) { return `Math.trunc(${s})`; }
@@ -2089,7 +2191,7 @@ const cstr = v => '"' + [...v].map(ch => {
 
 class C extends Backend {
   intDecl = 'long long'; boolDecl = 'int';
-  limit = 9223372036854775807; room = 'a CPU\'s whole numbers hold 18';
+  limit = 9223372036854775807; wideLimit = null; room = 'a CPU\'s whole numbers hold 18';
   intFn(f) { return { ABS: 'llabs', MIN: 'cob_minll', MAX: 'cob_maxll' }[f] ?? f; }
   raw(r) { return `((long long)${this.load(r)})`; }
   toFloat(s) { return `((double)${s})`; }
