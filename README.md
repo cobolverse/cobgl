@@ -206,7 +206,10 @@ On top of the GPU subset it reads:
 
 A scan that steps a subscript one byte at a time until it finds one byte, `PERFORM UNTIL T(I:1) = C` with
 `ADD 1 TO I` and nothing else, becomes one call of the C library's byte search (`rawmemchr` with glibc),
-which looks at many bytes at a time. That is left a plain loop when `I` shares a record with `T` or `C`.
+which looks at many bytes at a time. So does a scan for any of up to four bytes (`T(I:1) = A OR T(I:1) = B`),
+or past them (`T(I:1) NOT = A AND T(I:1) NOT = B`), with or without a limit (`I > N OR ...`, `I >= N OR ...`):
+it becomes `cob_span`, which looks at 16 bytes at a time with SSE2 past the first two. Either is left a plain
+loop when `I` shares a record with `T` or with anything else the condition reads.
 
 Paragraphs run one after another, as COBOL's do, and `WORKING-STORAGE` is ordinary storage. [Decimals](#decimals)
 work in `COMP-5`. It doesn't yet do numbers in `DISPLAY` form, big-endian `COMP`, `DISPLAY` of a number, `STRING`, `GO TO` or files; those are
