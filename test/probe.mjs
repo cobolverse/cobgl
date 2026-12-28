@@ -50,20 +50,66 @@ MAIN-LINE.
     COMPUTE T = (PY - 0.5) * 82 * 30 + PX - 0.5
     COMPUTE R = FUNCTION MOD(T * 3 + 1, 99991)
     GOBACK.`);
+const rows = (body) => card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. ROWS.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 TITLE-TEXT PIC X(9) VALUE "STORAGE 7".
+LOCAL-STORAGE SECTION.
+01 I PIC S9(9) COMP-5.
+01 J PIC S9(9) COMP-5.
+01 K PIC S9(9) COMP-5.
+01 HERE.
+   05 X COMP-1.
+   05 Y COMP-1.
+01 INK COMP-1.
+01 TOTAL COMP-2.
+LINKAGE SECTION.
+01 PIXEL.
+   05 PX COMP-1.
+   05 PY COMP-1.
+01 TINT.
+   05 R COMP-1.
+PROCEDURE DIVISION.
+MAIN-LINE.
+    COMPUTE J = PY - 0.5
+    COMPUTE K = PX - 0.5
+    MOVE 0 TO TOTAL
+${body}
+    MOVE TOTAL TO R
+    GOBACK.`);
+const extra = {
+  count: rows(`    PERFORM VARYING I FROM 0 BY 1 UNTIL I > K
+        COMPUTE X = (I + 0.5) / 8 - 0.5
+        COMPUTE Y = (J - 0.5) / 8
+        CALL "DRAW-TEXT" USING TITLE-TEXT HERE INK
+        ADD INK TO TOTAL
+    END-PERFORM`),
+  chain: rows(`    PERFORM VARYING I FROM 0 BY 1 UNTIL I > K
+        COMPUTE X = (I + 0.5) / 8 - 0.5
+        COMPUTE Y = (J - 0.5) / 8
+        CALL "DRAW-TEXT" USING TITLE-TEXT HERE INK
+        COMPUTE TOTAL = FUNCTION MOD(TOTAL * 3 + INK + 1, 99991)
+    END-PERFORM`),
+  plain: rows(`    PERFORM VARYING I FROM 0 BY 1 UNTIL I > K
+        COMPUTE TOTAL = FUNCTION MOD(TOTAL * 3 + 1, 99991)
+    END-PERFORM`),
+};
 const browser = await chromium.launch({ channel: 'chrome', args: ['--use-gl=angle', '--use-angle=d3d11-warp', '--ignore-gpu-blocklist'] });
 const page = await browser.newPage();
 await page.goto(`http://localhost:${server.address().port}/`);
-const got = await page.evaluate(async ([ink, mods]) => {
+const got = await page.evaluate(async ([ink, mods, extra]) => {
   const { createStage } = await import('/src/stage.js');
   const out = {};
-  for (const [n, src, w, h] of [['ink', ink, 82, 10], ['mods', mods, 82, 30]]) {
+  for (const [n, src, w, h] of [['ink', ink, 82, 10], ['mods', mods, 82, 30], ...Object.entries(extra).map(([k, v]) => [k, v, 82, 10])]) {
     const s = createStage(document.createElement('canvas'), { size: [w, h], fullPrecision: true });
     const r = s.edit(src); if (!r.ok) { out[n] = r.error.message; continue; }
     s.frame({}); out[n] = Array.from(s.read()).filter((_, i) => i % 4 === 0);
   }
   return out;
-}, [ink, mods]);
-for (const [n, src, w, h] of [['ink', ink, 82, 10], ['mods', mods, 82, 30]]) {
+}, [ink, mods, extra]);
+for (const [n, src, w, h] of [['ink', ink, 82, 10], ['mods', mods, 82, 30], ...Object.entries(extra).map(([k, v]) => [k, v, 82, 10])]) {
+  if (typeof got[n] === 'string') { console.log(`PROBE ${n}: ${got[n]}`); continue; }
   const js = new Function(compile(src, { target: 'js' }).code)(); let bad = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { js.L.PX = x + 0.5; js.L.PY = y + 0.5; js.RUN(); const g = got[n][y * w + x]; if (g !== js.L.R) { if (bad++ < 12) console.log(`PROBE ${n} x=${x} y=${y} js=${js.L.R} gpu=${g}`); } }
   console.log(`PROBE ${n}: ${bad} differ`);
