@@ -68,6 +68,8 @@
           05 SHOWN-BYTE        PIC X OCCURS 91 TIMES.
        01 SHOWN-MONEY          PIC S9(5)V99 COMP-5.
        01 SHOWN-BIG            PIC S9(7)V99 COMP-5.
+       01 SHOWN-K              PIC S9(3) COMP-5.
+       01 SHOWN-L              PIC S9(3) COMP-5.
        01 LINE-2               PIC X(8).
        01 PAGE-1.
           05 PAGE-LINE         OCCURS 4 TIMES.
@@ -242,8 +244,12 @@
            MOVE 0 TO T
            PERFORM SHOW-T
            MOVE N TO ANS(27)
-           COMPUTE T = J * 540125 - I * 1000.5
-           PERFORM SHOW-T
+      *    Too many digits for most of the pictures, in a decimal: a
+      *    GPU's float doesn't hold it to the cent.
+           MOVE J TO SHOWN-K
+           MOVE I TO SHOWN-L
+           COMPUTE SHOWN-BIG = SHOWN-K * 54012.5 - SHOWN-L * 1000.5
+           PERFORM SHOW-BIG
            MOVE N TO ANS(28)
            COMPUTE SHOWN-MONEY = A * 12.5 + B
            MOVE SHOWN-MONEY TO SHOWN-1 SHOWN-2 SHOWN-6 SHOWN-7 SHOWN-9
