@@ -229,8 +229,7 @@
            MOVE T TO ANS(24).
 
       *    Numbers edited for showing, from floats, decimals and whole
-      *    numbers, both signs, zero, and too many digits. The floats
-      *    are eighths, which binary holds exactly.
+      *    numbers, both signs, zero, and too many digits.
        EDITED.
            COMPUTE J = A * 8
            COMPUTE I = B * 8
@@ -244,11 +243,7 @@
            PERFORM SHOW-T
            MOVE N TO ANS(27)
            COMPUTE T = J * 540125 - I * 1000.5
-           MOVE T TO SHOWN-BIG
-           MOVE SHOWN-BIG TO SHOWN-1 SHOWN-2 SHOWN-3 SHOWN-4 SHOWN-5
-           MOVE SHOWN-BIG TO SHOWN-6 SHOWN-7 SHOWN-8 SHOWN-9 SHOWN-10
-           MOVE SHOWN-BIG TO SHOWN-11 SHOWN-12 SHOWN-13 SHOWN-14
-           PERFORM SUM-SHOWN
+           PERFORM SHOW-T
            MOVE N TO ANS(28)
            COMPUTE SHOWN-MONEY = A * 12.5 + B
            MOVE SHOWN-MONEY TO SHOWN-1 SHOWN-2 SHOWN-6 SHOWN-7 SHOWN-9
@@ -261,10 +256,17 @@
            PERFORM SUM-LINE
            MOVE N TO ANS(30).
 
+      *    GnuCOBOL's MOVE of a float into an edited picture doesn't
+      *    always cut it as its MOVE into a decimal does, so the float
+      *    goes to a decimal first.
        SHOW-T.
-           MOVE T TO SHOWN-1 SHOWN-2 SHOWN-3 SHOWN-4 SHOWN-5 SHOWN-6
-           MOVE T TO SHOWN-7 SHOWN-8 SHOWN-9 SHOWN-10 SHOWN-11
-           MOVE T TO SHOWN-12 SHOWN-13 SHOWN-14
+           MOVE T TO SHOWN-BIG
+           PERFORM SHOW-BIG.
+
+       SHOW-BIG.
+           MOVE SHOWN-BIG TO SHOWN-1 SHOWN-2 SHOWN-3 SHOWN-4 SHOWN-5
+           MOVE SHOWN-BIG TO SHOWN-6 SHOWN-7 SHOWN-8 SHOWN-9 SHOWN-10
+           MOVE SHOWN-BIG TO SHOWN-11 SHOWN-12 SHOWN-13 SHOWN-14
            PERFORM SUM-SHOWN.
 
        SUM-SHOWN.
