@@ -27,6 +27,10 @@
        01 W                    PIC S9(2)V99 COMP-5.
        01 U                    PIC 9(3)V9 COMP-5.
        01 T                    COMP-2.
+       01 BIG-A                PIC S9(7)V99 COMP-5.
+       01 BIG-B                PIC S9(7)V99 COMP-5.
+       01 BIG-C                PIC S9(7)V99 COMP-5.
+       01 BIG-T                PIC S9(7)V99 COMP-5.
        01 MONEY.
           05 M-NAME            PIC X(3).
           05 M-SHOWN           PIC S9(4)V99.
@@ -59,6 +63,7 @@
            PERFORM MOVES
            PERFORM IN-BYTES
            PERFORM DECISIONS
+           PERFORM WIDE-NUMBERS
            GOBACK.
 
        ARITHMETIC.
@@ -215,3 +220,55 @@
                WHEN OTHER
                    MOVE 3 TO ANS(42)
            END-EVALUATE.
+
+      *    Past nine digits along the way: sums of three nine-digit
+      *    items, a product of two, and a wide number over a narrow one.
+      *    The answers are small, so that a GPU's floats hold them.
+       WIDE-NUMBERS.
+           COMPUTE BIG-A = I / 8
+           ADD 9000000.01 TO BIG-A
+           COMPUTE BIG-B = J / 8
+           ADD 8000000.25 TO BIG-B
+           MOVE -6999999.50 TO BIG-C
+           COMPUTE BIG-T = BIG-A + BIG-B + BIG-C - 9999999.99
+           COMPUTE ANS(43) = BIG-T - 1000000
+           COMPUTE ANS(44) = BIG-A + BIG-B + BIG-C - 10000000
+           MOVE 0 TO N
+           IF BIG-A + BIG-B + BIG-C > 10000000.25
+               ADD 1 TO N
+           END-IF
+           IF BIG-A + BIG-B + BIG-A < 26000000
+               ADD 10 TO N
+           END-IF
+           IF BIG-A * BIG-B > 72000000000000
+               ADD 100 TO N
+           END-IF
+           EVALUATE BIG-A + BIG-B + BIG-B
+               WHEN 25000000.51
+                   ADD 1000 TO N
+               WHEN OTHER
+                   ADD 2000 TO N
+           END-EVALUATE
+           MOVE N TO ANS(45)
+      *    A price times a rate, the rate with zeros on the end.
+           COMPUTE BIG-T = BIG-A * 0.0006000
+           COMPUTE ANS(46) = BIG-T - 5400
+           COMPUTE BIG-T ROUNDED = BIG-A * 0.00060
+           COMPUTE ANS(47) = BIG-T - 5400
+           COMPUTE BIG-T ROUNDED = BIG-B * BIG-C / 1000000000
+           COMPUTE ANS(48) = BIG-T + 56000
+      *    A wide number over a narrow one, cut and rounded.
+           COMPUTE BIG-T = (BIG-A + BIG-B + BIG-C) / 7
+           COMPUTE ANS(49) = BIG-T - 1428571
+           COMPUTE BIG-T ROUNDED = (BIG-A + BIG-B) / -3
+           COMPUTE ANS(50) = BIG-T + 5666666
+      *    Signs both ways, and the biggest number along the way.
+           COMPUTE BIG-T = BIG-C + BIG-C - BIG-A + 21000000
+           COMPUTE ANS(51) = BIG-T + 2000000
+           COMPUTE T = BIG-A * BIG-B
+           COMPUTE ANS(52) = T / 10000000000000
+           COMPUTE ANS(53) = FUNCTION MAX(BIG-A + BIG-B,
+                             BIG-C + 25000000) - 17000000
+      *    The digits on the left that don't fit go, as in GnuCOBOL.
+           COMPUTE M-SHOWN = BIG-A + BIG-B + BIG-C
+           MOVE M-SHOWN TO ANS(54).

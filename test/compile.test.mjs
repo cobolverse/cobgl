@@ -119,7 +119,34 @@ refused('CALL, which needs the C target', { body: '    MOVE 1 TO R\n    CALL "ab
 refused('PIC N', { local: '01 S PIC N(4).' }, /PIC N\(4\) isn't supported/);
 refused('a wrong number of subscripts', { link: TABLE, body: '    MOVE RED(1) TO R' }, /needs 2 subscripts/);
 
-refused('decimals that need more than nine digits on a GPU', { local: '01 D PIC S9(7)V99 COMP-5.\n01 E PIC S9(7)V99 COMP-5.', body: '    COMPUTE D = D * E + 1\n    MOVE 1 TO R' }, /18 digits along the way, and a GPU's whole numbers hold 9/, 20);
+refused('decimals that need more than eighteen digits on a GPU', { local: '01 D PIC S9(7)V99 COMP-5.\n01 E PIC S9(7)V99 COMP-5.', body: '    COMPUTE D = D * E * D + 1\n    MOVE 1 TO R' }, /27 digits along the way, and cobgl works to 18 on a GPU/, 20);
+refused('a wide answer in an item a GPU can\'t hold', { local: '01 D PIC S9(7)V99 COMP-5.\n01 F PIC S9(10)V99 COMP-5.', body: '    COMPUTE F = D * D\n    MOVE 1 TO R' }, /F has 12 digits, and a GPU's items hold nine/, 20);
+
+test('decimals past nine digits along the way are two whole numbers on a GPU, and JavaScript does the same', () => {
+  const local = '01 D PIC S9(7)V99 COMP-5 VALUE 9000000.01.\n01 E PIC S9(7)V99 COMP-5 VALUE 8000000.25.\n01 F PIC S9(7)V99 COMP-5 VALUE -6999999.5.\n01 G PIC S9(7)V99 COMP-5.';
+  const body = '    COMPUTE G = D + E + F - 9999999.99\n    IF D * E > 72000000000000\n        COMPUTE G ROUNDED = (D + E) / -3\n    END-IF\n    COMPUTE R = G';
+  const { code } = compile(pixel({ local, body }));
+  assert.match(code, /ivec2 w_add\(ivec2 a, ivec2 b\)/); assert.match(code, /w_cmp\(w_mul\(/); valid(code);
+  const js = new Function(compile(pixel({ local, body }).replace('PROCEDURE DIVISION USING PIXEL TINT.', 'PROCEDURE DIVISION USING TINT.').replace(/01 PIXEL\.\n.*\n.*\n/, ''), { target: 'js' }).code)();
+  js.RUN();
+  // 17000000.26 / -3 is -5666666.7533..., rounded away from zero. The rounding digit is the tenth,
+  // which a nine-digit item had no room for before.
+  assert.equal(js.L.R, -5666666.75);
+});
+test('a product of a price and a rate written with zeros on the end', () => {
+  const js = new Function(compile(card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. T.
+DATA DIVISION.
+LINKAGE SECTION.
+01 PRICE PIC S9(7)V99 COMP-5.
+01 TOTAL PIC S9(7)V99 COMP-5.
+PROCEDURE DIVISION USING PRICE TOTAL.
+MAIN-LINE.
+    COMPUTE TOTAL = PRICE * 0.0006000
+    GOBACK.`), { target: 'js' }).code)();
+  js.L.PRICE = 1234567.89; js.RUN();
+  assert.equal(js.L.TOTAL, 740.74);
+});
 refused('a division inside a bigger expression with decimals', { local: '01 D PIC S9(3)V99 COMP-5.', body: '    COMPUTE D = D / 3 + 1\n    MOVE 1 TO R' }, /Divide on its own first/, 19);
 refused('decimals moved to text', { local: '01 G.\n   05 S PIC X(4).\n   05 D PIC 9(2)V99.', body: '    MOVE D TO S\n    MOVE 1 TO R' }, /D has decimals \(V\)/);
 refused('decimals in a texture', { link: '01 PICTURE-IN.\n   05 SPOT OCCURS 8 TIMES.\n      10 LEVEL PIC S9V99 COMP-5.', body: '    MOVE LEVEL(1) TO R' }, /LEVEL has decimals \(V\), and a texture/);
@@ -127,10 +154,11 @@ refused('decimals as the colour', { link: '01 SHADE.\n   05 S PIC S9V99 COMP-5.'
 
 test('decimals: the digits are a whole number, and the GLSL is valid', () => {
   const src = pixel({ local: '01 P PIC S9(3)V99 COMP-5 VALUE 12.34.\n01 Q PIC S9(3)V9(3) COMP-5.', ws: '01 RATE PIC SV9(4) VALUE .0875.',
-    body: '    COMPUTE Q ROUNDED = P * RATE\n    DIVIDE P BY 3 GIVING Q\n    IF Q > 4.1 AND P = 12.340\n        COMPUTE R = Q\n    END-IF' });
+    body: '    COMPUTE Q ROUNDED = P * RATE\n    DIVIDE P BY 3 GIVING Q\n    IF Q > 4.1 AND P = 12.345 OR P = 12.340\n        COMPUTE R = Q\n    END-IF' });
   const { code } = compile(src);
   assert.match(code, /int P = 1234;/); assert.match(code, /RATE\[1\] = int\[1\]\(875\)|875/);
-  assert.match(code, /\(P \* 10\) == 12340/);
+  // 12.345 has three decimals, and 12.340 two: a zero on the end changes nothing.
+  assert.match(code, /\(P \* 10\) == 12345/); assert.match(code, /P == 1234\b/);
   valid(code);
 });
 

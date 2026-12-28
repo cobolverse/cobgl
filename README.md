@@ -174,13 +174,14 @@ out to the cent and matches GnuCOBOL's.
 | `ABS`, `MIN`, `MAX`, a whole power such as `** 2` | exact. Other functions work in floats |
 | `VALUE 12.34`, `VALUE .5`, `78 RATE VALUE 0.0875` | the digits as written |
 
-A GPU's whole numbers have 32 bits, so every number on the way to an answer has to fit in nine digits
-(up to 2,147,483,647). The JavaScript target keeps to the same limit, so that it is the same program, and the
-C target has 18 digits. cobgl works out from the PICs how big each number can get, and says on which line it
-wouldn't fit. Two things get help: a product whose decimals are mostly dropped, such as a price times a rate,
-and a division, which goes a digit at a time, so only the answer has to fit. A division inside a bigger
-expression, as in `A / B + C`, is an error, because GnuCOBOL works that out to more decimals than nine digits hold:
-divide first, then add.
+A GPU's whole numbers have 32 bits, so an item holds up to nine digits on the GPU and in JavaScript, which keeps
+to the same limits so that it is the same program. Numbers along the way go to 18 digits: where cobgl works out
+from the PICs that one might pass 2,147,483,647, as in a sum of three nine-digit items or a product of two, it
+keeps that number as two whole numbers, and JavaScript runs the same arithmetic. An answer that doesn't fit its
+item loses the digits on the left, as COBOL's do. The C target has 18 digits throughout. A division goes a digit
+at a time, so a divisor of up to eight digits can divide a number of eighteen, and a division inside a bigger
+expression, as in `A / B + C`, is an error, because GnuCOBOL works that out to more decimals than eighteen digits
+hold: divide first, then add. A literal's zeros on the end don't count, so `0.0006000` is `0.0006`.
 
 A decimal can't be moved to or from text, which GnuCOBOL refuses too, or be a texture or the colour, which are
 `COMP-1`. From the page it is a number: the stage scales a `LINKAGE` decimal, a dial and a record of bytes for
