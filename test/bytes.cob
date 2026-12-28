@@ -228,18 +228,21 @@
            MOVE T TO ANS(24).
 
       *    Numbers edited for showing, from floats, decimals and whole
-      *    numbers, both signs, zero, and too many digits.
+      *    numbers, both signs, zero, and too many digits. The floats
+      *    are eighths, which binary holds exactly.
        EDITED.
-           COMPUTE T = A * 1234.5 - B * 7
+           COMPUTE J = A * 8
+           COMPUTE I = B * 8
+           COMPUTE T = J * 154.3125 - I
            PERFORM SHOW-T
            MOVE N TO ANS(25)
-           COMPUTE T = A * B / 100
+           COMPUTE T = J / 8 * 0.125 - 0.03125
            PERFORM SHOW-T
            MOVE N TO ANS(26)
            MOVE 0 TO T
            PERFORM SHOW-T
            MOVE N TO ANS(27)
-           COMPUTE T = A * 4321000 + B
+           COMPUTE T = J * 540125 + 0.5
            PERFORM SHOW-T
            MOVE N TO ANS(28)
            COMPUTE SHOWN-MONEY = A * 12.5 + B

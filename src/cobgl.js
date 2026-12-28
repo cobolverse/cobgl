@@ -1360,7 +1360,8 @@ class Words extends Backend {
       if (ed.blank) v = `z != 0 ? ${ed.star && p.k === 'point' ? 46 : fill} : ${v.includes('?') ? `(${v})` : v}`;
       out.push(`${m.id}_pb(at + ${at++}, ${v});`);
     }
-    const code = `void ${key}(int at, int v) { int y = v < 0 ? -v : v; int x = cob_cut(y, ${p10(ed.digits)}); int n = v < 0 ? 1 : 0; int z = x == 0 ? 1 : 0; ${out.join(' ')} }`;
+    // s is the sign: 1 for minus, 0 for plus, or -1 for v's own, so that -0.004 is 0.00- as in GnuCOBOL.
+    const code = `void ${key}(int at, int v, int s) { int y = v < 0 ? -v : v; int x = cob_cut(y, ${p10(ed.digits)}); int n = s < 0 ? (v < 0 ? 1 : 0) : s; int z = x == 0 ? 1 : 0; ${out.join(' ')} }`;
     this.help(null, 'cob_cut');
     this.helpers.set(key, this.dialect(code));
     return key;
@@ -1370,7 +1371,10 @@ class Words extends Backend {
     this.checkWrite(t);
     const sym = t.sym, ed = sym.edit, q = unparen(e);
     const as = { ...t, sym: { ...sym, type: 'int', digits: ed.digits, scale: ed.scale || undefined, signed: true, kids: [], edit: undefined } };
-    const v = this.rvalue(as, e, rounded), m = this.inBytes(sym), put = `${this.editor(m, ed)}(${this.at(this.place(t))}, ${v});`;
+    const v = this.rvalue(as, e, rounded), m = this.inBytes(sym);
+    // A float on its way keeps its sign when what is kept of it is zero.
+    const sg = isFloat(e) && !(hasV(e) && exactly(e)) ? `${this.ex(e, true)} < ${this.num(0, true)} ? 1 : 0` : '-1';
+    const put = `${this.editor(m, ed)}(${this.at(this.place(t))}, ${v}, ${sg});`;
     // Dividing by zero leaves the picture as it was, as GnuCOBOL does.
     const exact = q.k === 'bin' && q.op === '/' && exactly(q.a) && exactly(q.b) && (ed.scale || hasV(e));
     if (exact) { this.line(`if (${this.fixed(q.b).code} != 0) {`); this.depth++; this.line(put); this.depth--; this.line('}'); }
