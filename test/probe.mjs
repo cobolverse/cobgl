@@ -3,6 +3,9 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import { compile } from '../src/cobgl.js';
+import { LIBRARY } from '../src/library.js';
+const MYTEXT = LIBRARY['DRAW-TEXT'].replace('PROGRAM-ID. DRAW-TEXT.', 'PROGRAM-ID. MYTEXT.').replace(/           PERFORM DOT-NO TIMES\n               COMPUTE DOTS = FUNCTION INTEGER\(DOTS \/ 2\)\n           END-PERFORM\n/, '           COMPUTE DOTS = FUNCTION INTEGER(DOTS / 2 ** DOT-NO)\n');
+if (!MYTEXT.includes('2 ** DOT-NO')) throw new Error('no MYTEXT');
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const root = new URL('..', import.meta.url);
 const server = createServer((q, res) => { const js = q.url.startsWith('/src/'); res.writeHead(200, { 'content-type': js ? 'text/javascript' : 'text/html' }).end(js ? fs.readFileSync(new URL('.' + q.url, root)) : '<!doctype html><title>t</title>'); }).listen(0);
@@ -107,6 +110,14 @@ const extra = {
         ADD INK TO TOTAL
     END-PERFORM
     END-PERFORM`),
+  nestedmine: rows(`    PERFORM VARYING J FROM 0 BY 1 UNTIL J > 9
+    PERFORM VARYING I FROM 0 BY 1 UNTIL I > 81
+        COMPUTE X = (I + 0.5) / 8 - 0.5
+        COMPUTE Y = (J - 0.5) / 8
+        CALL "MYTEXT" USING TITLE-TEXT HERE INK
+        ADD INK TO TOTAL
+    END-PERFORM
+    END-PERFORM`),
   nesteddyn: rows(`    PERFORM VARYING J FROM 0 BY 1 UNTIL J > 9
     PERFORM VARYING I FROM 0 BY 1 UNTIL I > K + 80
         COMPUTE X = (I + 0.5) / 8 - 0.5
@@ -141,19 +152,19 @@ const extra = {
 const browser = await chromium.launch({ channel: 'chrome', args: ['--use-gl=angle', '--use-angle=d3d11-warp', '--ignore-gpu-blocklist'] });
 const page = await browser.newPage();
 await page.goto(`http://localhost:${server.address().port}/`);
-const got = await page.evaluate(async ([ink, mods, extra]) => {
+const got = await page.evaluate(async ([ink, mods, extra, mytext]) => {
   const { createStage } = await import('/src/stage.js');
   const out = {};
   for (const [n, src, w, h] of [['ink', ink, 82, 10], ['mods', mods, 82, 30], ...Object.entries(extra).map(([k, v]) => [k, v, k.startsWith('nested') ? 2 : 82, k.startsWith('nested') ? 1 : 10])]) {
-    const s = createStage(document.createElement('canvas'), { size: [w, h], fullPrecision: true });
+    const s = createStage(document.createElement('canvas'), { size: [w, h], fullPrecision: true, programs: { MYTEXT: mytext } });
     const r = s.edit(src); if (!r.ok) { out[n] = r.error.message; continue; }
     s.frame({}); out[n] = Array.from(s.read()).filter((_, i) => i % 4 === 0);
   }
   return out;
-}, [ink, mods, extra]);
+}, [ink, mods, extra, MYTEXT]);
 for (const [n, src, w, h] of [['ink', ink, 82, 10], ['mods', mods, 82, 30], ...Object.entries(extra).map(([k, v]) => [k, v, k.startsWith('nested') ? 2 : 82, k.startsWith('nested') ? 1 : 10])]) {
   if (typeof got[n] === 'string') { console.log(`PROBE ${n}: ${got[n]}`); continue; }
-  const js = new Function(compile(src, { target: 'js' }).code)(); let bad = 0;
+  const js = new Function(compile(src, { target: 'js', programs: { MYTEXT } }).code)(); let bad = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { js.L.PX = x + 0.5; js.L.PY = y + 0.5; js.RUN(); const g = got[n][y * w + x]; if (g !== js.L.R) { if (bad++ < 12) console.log(`PROBE ${n} x=${x} y=${y} js=${js.L.R} gpu=${g}`); } }
   console.log(`PROBE ${n}: ${bad} differ`);
 }
