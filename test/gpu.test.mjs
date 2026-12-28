@@ -83,8 +83,8 @@ for (const [f, programs, slack] of [['language.cob', {}, 5e-4], ['bytes.cob', {}
       return inputs.map(([A, B]) => { s.reset(); s.frame({ A, B }); return red(s); });
     }, [wrapper, { ...programs, [js.program]: source }, INPUTS]);
     // Chrome on Direct3D 11 (WARP, at least) counts DRAW-TEXT's ink wrong when the CALL is inside two
-    // loops, though one loop, or one CALL a pixel, comes out right, and so does DRAW-TEXT without its
-    // own loop. Until that is found, these two answers aren't held to it there.
+    // loops: 176 dots where there are 209, with DRAW-TEXT's own loop or without it. One loop, or one
+    // CALL a pixel, comes out right. Until that is found, these two answers aren't held to it there.
     const loose = /d3d11/.test(process.env.ANGLE ?? '') && f === 'calls.cob' ? [15, 17] : [];
     INPUTS.forEach(([a, b], k) => {
       const p = new Function(js.code)(); p.L.A = a; p.L.B = b; p.RUN();
