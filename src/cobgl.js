@@ -1332,12 +1332,18 @@ class Words extends Backend {
     if (this.helpers.has(key)) return key;
     this.help(m, 'pb'); this.help(null, 'cob_div');
     const p10 = k => this.num(10 ** k, false), dg = p => `48 + cob_div(x, ${p10(p.w)}) % 10`, fill = this.ed_fill = ed.star ? 42 : 32;
-    // A digit is left out while every digit on its left is zero, counting the ones too big for the
-    // picture, as GnuCOBOL counts them.
+    // A digit is left out while every digit on its left is zero. A $ or a floating sign before the
+    // digits stands in a digit's place too, as GnuCOBOL lines a number up, so a digit there, too big
+    // to show, still ends the leading zeros: 1000.00 in $ZZ9V99 is $00000.
     const sup = p => `y < ${p10(p.w)}`;
+    const first = ed.pos.findIndex(p => ['digit', 'sup', 'float'].includes(p.k));
+    const extra = ed.pos.slice(0, first).some(p => p.k === 'float0' || (p.k === 'char' && p.ch === '$')) ? 1 : 0;
     // The nearest digit on each side of a position.
     const near = (i, d) => { for (let j = i + d; j >= 0 && j < ed.pos.length; j += d) if (['digit', 'sup', 'float'].includes(ed.pos[j].k)) return ed.pos[j]; return null; };
     const sign = ch => ch === '+' ? 'n != 0 ? 45 : 43' : 'n != 0 ? 45 : 32';
+    // The floating string, from its first sign to its last, and whether a place in it is left out.
+    const f0 = ed.pos.findIndex(p => p.k === 'float0'), f1 = ed.pos.findLastIndex(p => p.k === 'float');
+    const left = i => { const p = ed.pos[i]; if (p.k === 'float0') return 'true'; if (p.k === 'float') return sup(p); const l = near(i, -1); return l && l.k === 'float' ? sup(l) : 'true'; };
     const out = [];
     let at = 0;
     for (const [i, p] of ed.pos.entries()) {
@@ -1345,15 +1351,22 @@ class Words extends Backend {
       switch (p.k) {
         case 'digit': v = dg(p); break;
         case 'sup': v = p.frac ? dg(p) : `${sup(p)} ? ${fill} : ${dg(p)}`; break;
-        case 'float': { const r = near(i, 1), last = !r || r.k !== 'float';
-          v = `${sup(p)} ? (${last ? 'true' : `y >= ${p10(r.w)}`} ? ${p.ch === '$' ? 36 : `(${sign(p.ch)})`} : 32) : ${dg(p)}`; break; }
-        case 'float0': { const r = near(i, 1); v = `y >= ${p10(r.w)} ? ${p.ch === '$' ? 36 : `(${sign(p.ch)})`} : 32`; break; }
-        case 'ins': { const l = near(i, -1) ?? near(i, 1), ch = p.ch.charCodeAt(0);
-          v = l && l.k !== 'digit' && !l.frac ? `${sup(l)} ? ${l.k === 'float' ? 32 : fill} : ${ch}` : String(ch); break; }
+        case 'float': case 'float0': case 'ins':
+          if (i >= f0 && i <= f1) {
+            // In a floating string the sign goes in the last place that is left out, a , or a 0 too.
+            const here = left(i), next = i < f1 ? left(i + 1) : 'false', slot = next === 'false' ? here : `${here} && !(${next})`;
+            const shown = p.k === 'ins' ? String(p.ch.charCodeAt(0)) : p.k === 'float' ? dg(p) : '32';
+            v = `${slot} ? ${p.ch === '$' || ed.pos[f0].ch === '$' ? 36 : `(${sign(ed.pos[f0].ch)})`} : ${here} ? 32 : ${shown}`;
+            break;
+          }
+          { const l = near(i, -1) ?? near(i, 1), ch = p.ch.charCodeAt(0);
+            v = l && l.k !== 'digit' && !l.frac ? `${sup(l)} ? ${fill} : ${ch}` : String(ch); }
+          break;
         case 'point': v = '46'; break;
         case 'char': v = String(p.ch.charCodeAt(0)); break;
         case 'sign':
-          if (p.ch === 'CR' || p.ch === 'DB') { out.push(`${m.id}_pb(at + ${at++}, n != 0 ? ${p.ch.charCodeAt(0)} : 32);`); v = `n != 0 ? ${p.ch.charCodeAt(1)} : 32`; break; }
+          // CR and DB stay off a minus zero, though a - or + doesn't.
+          if (p.ch === 'CR' || p.ch === 'DB') { out.push(`${m.id}_pb(at + ${at++}, n != 0 && x != 0 ? ${p.ch.charCodeAt(0)} : 32);`); v = `n != 0 && x != 0 ? ${p.ch.charCodeAt(1)} : 32`; break; }
           v = sign(p.ch); break;
       }
       // A picture with no 9 is all spaces when the number is zero, or all stars but the point.
@@ -1361,7 +1374,8 @@ class Words extends Backend {
       out.push(`${m.id}_pb(at + ${at++}, ${v});`);
     }
     // s is the sign: 1 for minus, 0 for plus, or -1 for v's own, so that -0.004 is 0.00- as in GnuCOBOL.
-    const code = `void ${key}(int at, int v, int s) { int y = v < 0 ? -v : v; int x = cob_cut(y, ${p10(ed.digits)}); int n = s < 0 ? (v < 0 ? 1 : 0) : s; int z = x == 0 ? 1 : 0; ${out.join(' ')} }`;
+    const all = ed.digits + extra, y = all < 10 ? `cob_cut(v < 0 ? -v : v, ${p10(all)})` : 'v < 0 ? -v : v';
+    const code = `void ${key}(int at, int v, int s) { int y = ${y}; int x = cob_cut(y, ${p10(ed.digits)}); int n = s < 0 ? (v < 0 ? 1 : 0) : s; int z = x == 0 ? 1 : 0; ${out.join(' ')} }`;
     this.help(null, 'cob_cut');
     this.helpers.set(key, this.dialect(code));
     return key;
