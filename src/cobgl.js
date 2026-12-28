@@ -1337,6 +1337,10 @@ class Words extends Backend {
     cob_round: 'int cob_round(int a, int m) { int q = cob_sdiv(a, m); int r = a - q * m; return r * 2 >= m ? q + 1 : r * 2 <= -m ? q - 1 : q; }',
     cob_mulcut: 'int cob_mulcut(int x, int y, int m) { int ax = abs(x); int ay = abs(y); int hi = ax / m; int v = hi * ay + ((ax - hi * m) * ay) / m; return (x < 0) != (y < 0) ? -v : v; }',
     cob_divk: 'int cob_divk(int a, int b, int k, int m) { int ab = abs(b); int q = abs(a) / ab; int r = abs(a) - q * ab; q = q % m; for (int i = 0; i < k; i++) { r = r * 10; int d = r / ab; q = (q % (m / 10)) * 10 + d; r = r - d * ab; } return (a < 0) != (b < 0) ? -q : q; }',
+    // MOD and REM of floats. Direct3D divides by multiplying by 1 / b, so 199982 / 99991 can be just under 2,
+    // and what is left over has to be brought back between 0 and b.
+    cob_fmod: 'float cob_fmod(float a, float b) { float r = a - b * floor(a / b); if (b > 0.0) { if (r >= b) { r -= b; } if (r < 0.0) { r += b; } } else if (b < 0.0) { if (r <= b) { r -= b; } if (r > 0.0) { r += b; } } return r; }',
+    cob_frem: 'float cob_frem(float a, float b) { float r = a - b * trunc(a / b); float ab = abs(b); if (abs(r) >= ab) { r -= sign(r) * ab; } if (r != 0.0 && sign(r) != sign(a)) { r += sign(a) * ab; } return r; }',
     cob_fraw: 'int cob_fraw(float x, float m, int s, int r) { return r != 0 ? int(sign(x) * floor(abs(x) * m + 0.5)) : int(x * m); }',
   };
   intFn(f) { return { ABS: 'abs', MIN: 'min', MAX: 'max' }[f] ?? this.help(null, f); }
@@ -1677,7 +1681,7 @@ class Glsl extends Words {
       case 'FRACTION-PART': return `(${a[0]} - trunc(${a[0]}))`;
       // Whole numbers stay whole: a float has 24 bits, and these have 32.
       case 'MOD': case 'REM': if (!isFloat(e)) return `${this.help(null, e.f === 'MOD' ? 'cob_mod' : 'cob_rem')}(${e.args.map(x => this.ex(x, false)).join(', ')})`;
-        return e.f === 'MOD' ? n('mod') : `(${a[0]} - ${a[1]} * trunc(${a[0]} / ${a[1]}))`;
+        return `${this.help(null, e.f === 'MOD' ? 'cob_fmod' : 'cob_frem')}(${a.join(', ')})`;
       case 'MIN': case 'MAX': {
         const f = isFloat(e) || want, g = e.f.toLowerCase();
         return e.args.map(x => this.ex(x, f)).reduce((x, y) => `${g}(${x}, ${y})`);
