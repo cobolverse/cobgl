@@ -65,7 +65,7 @@
           05 SHOWN-13          PIC $ZZ9V99.
           05 SHOWN-14          PIC Z(4)9.
        01 SHOWN-BYTES REDEFINES SHOWN.
-          05 SHOWN-BYTE        PIC X OCCURS 106 TIMES.
+          05 SHOWN-BYTE        PIC X OCCURS 91 TIMES.
        01 SHOWN-MONEY          PIC S9(5)V99 COMP-5.
        01 LINE-2               PIC X(8).
        01 PAGE-1.
@@ -261,7 +261,7 @@
 
        SUM-SHOWN.
            MOVE 0 TO N
-           PERFORM VARYING I FROM 1 BY 1 UNTIL I > 106
+           PERFORM VARYING I FROM 1 BY 1 UNTIL I > 91
                COMPUTE N = FUNCTION MOD(N * 31
                          + FUNCTION ORD(SHOWN-BYTE(I)), 9973)
            END-PERFORM.

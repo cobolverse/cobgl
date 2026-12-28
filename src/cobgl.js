@@ -299,7 +299,7 @@ class Parser {
             it.type = 'int'; it.digits = count(whole) + count(part); it.scale = count(part); it.signed = pic[0] === 'S';
           }
           else if (/^(X(\(\d+\))?)+$/.test(pic)) { it.type = 'alnum'; it.bytes = count(pic); }
-          else if (/^[9Z*,.\/B0V$+-]+(\(\d+\)[9Z*,.\/B0$+-]*)*(CR|DB)?$/.test(pic) && /[9Z*$+-]/.test(pic)) { it.edit = edited(pic, c, this); it.type = 'alnum'; it.bytes = it.edit.mask.length; }
+          else if (/^[9Z*,.\/B0V$+-]+(\(\d+\)[9Z*,.\/B0$+-]*)*(CR|DB)?$/.test(pic) && /[9Z*$+-]/.test(pic)) { it.edit = edited(pic, c, this); it.type = 'alnum'; it.bytes = it.edit.pos.length + it.edit.pos.filter(p => p.ch === 'CR' || p.ch === 'DB').length; }
           else this.fail(`PIC ${pic} isn't supported. cobgl has integers (PIC S9(n)), decimals (PIC S9(n)V9(n)), floats (COMP-1, COMP-2), text (PIC X(n)) and numbers edited for showing (PIC ZZ,ZZ9.99-).`, c);
         } else if (c.t === 'COMP-1' || c.t === 'COMP-2') { it.type = 'float'; it.usage = c.t; it.bytes = c.t === 'COMP-1' ? 4 : 8; }
         else if (c.t === 'COMP-5') { it.type ??= 'int'; it.usage = 'COMP-5'; }
@@ -1332,7 +1332,9 @@ class Words extends Backend {
     if (this.helpers.has(key)) return key;
     this.help(m, 'pb'); this.help(null, 'cob_div');
     const p10 = k => this.num(10 ** k, false), dg = p => `48 + cob_div(x, ${p10(p.w)}) % 10`, fill = this.ed_fill = ed.star ? 42 : 32;
-    const sup = p => `x < ${p10(p.w)}`;
+    // A digit is left out while every digit on its left is zero, counting the ones too big for the
+    // picture, as GnuCOBOL counts them.
+    const sup = p => `y < ${p10(p.w)}`;
     // The nearest digit on each side of a position.
     const near = (i, d) => { for (let j = i + d; j >= 0 && j < ed.pos.length; j += d) if (['digit', 'sup', 'float'].includes(ed.pos[j].k)) return ed.pos[j]; return null; };
     const sign = ch => ch === '+' ? 'n != 0 ? 45 : 43' : 'n != 0 ? 45 : 32';
@@ -1344,8 +1346,8 @@ class Words extends Backend {
         case 'digit': v = dg(p); break;
         case 'sup': v = p.frac ? dg(p) : `${sup(p)} ? ${fill} : ${dg(p)}`; break;
         case 'float': { const r = near(i, 1), last = !r || r.k !== 'float';
-          v = `${sup(p)} ? (${last ? 'true' : `x >= ${p10(r.w)}`} ? ${p.ch === '$' ? 36 : `(${sign(p.ch)})`} : 32) : ${dg(p)}`; break; }
-        case 'float0': { const r = near(i, 1); v = `x >= ${p10(r.w)} ? ${p.ch === '$' ? 36 : `(${sign(p.ch)})`} : 32`; break; }
+          v = `${sup(p)} ? (${last ? 'true' : `y >= ${p10(r.w)}`} ? ${p.ch === '$' ? 36 : `(${sign(p.ch)})`} : 32) : ${dg(p)}`; break; }
+        case 'float0': { const r = near(i, 1); v = `y >= ${p10(r.w)} ? ${p.ch === '$' ? 36 : `(${sign(p.ch)})`} : 32`; break; }
         case 'ins': { const l = near(i, -1) ?? near(i, 1), ch = p.ch.charCodeAt(0);
           v = l && l.k !== 'digit' && !l.frac ? `${sup(l)} ? ${l.k === 'float' ? 32 : fill} : ${ch}` : String(ch); break; }
         case 'point': v = '46'; break;
@@ -1358,7 +1360,7 @@ class Words extends Backend {
       if (ed.blank) v = `z != 0 ? ${ed.star && p.k === 'point' ? 46 : fill} : ${v.includes('?') ? `(${v})` : v}`;
       out.push(`${m.id}_pb(at + ${at++}, ${v});`);
     }
-    const code = `void ${key}(int at, int v) { int x = cob_cut(v < 0 ? -v : v, ${p10(ed.digits)}); int n = v < 0 ? 1 : 0; int z = x == 0 ? 1 : 0; ${out.join(' ')} }`;
+    const code = `void ${key}(int at, int v) { int y = v < 0 ? -v : v; int x = cob_cut(y, ${p10(ed.digits)}); int n = v < 0 ? 1 : 0; int z = x == 0 ? 1 : 0; ${out.join(' ')} }`;
     this.help(null, 'cob_cut');
     this.helpers.set(key, this.dialect(code));
     return key;
