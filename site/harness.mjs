@@ -23,7 +23,9 @@ export async function check(dir, steps) {
     } catch { res.writeHead(404).end(); }
   }).listen(0);
   const url = `http://localhost:${server.address().port}/`;
-  const browser = await chromium.launch({ ...options, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  // ANGLE=d3d11-warp draws through Direct3D 11, as most Windows machines do.
+  const angle = process.env.ANGLE || "swiftshader";
+  const browser = await chromium.launch({ ...options, args: ["--use-gl=angle", `--use-angle=${angle}`, "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader"] });
   const { SHOTS, PYODIDE_DIR } = process.env;
   if (SHOTS) await mkdir(SHOTS, { recursive: true });
   let failed = 0;
