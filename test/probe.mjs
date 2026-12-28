@@ -107,6 +107,28 @@ const extra = {
         ADD INK TO TOTAL
     END-PERFORM
     END-PERFORM`),
+  nesteddyn: rows(`    PERFORM VARYING J FROM 0 BY 1 UNTIL J > 9
+    PERFORM VARYING I FROM 0 BY 1 UNTIL I > K + 80
+        COMPUTE X = (I + 0.5) / 8 - 0.5
+        COMPUTE Y = (J - 0.5) / 8
+        CALL "DRAW-TEXT" USING TITLE-TEXT HERE INK
+        ADD INK TO TOTAL
+    END-PERFORM
+    END-PERFORM`),
+  rowconst: rows(`    PERFORM VARYING I FROM 0 BY 1 UNTIL I > 81
+        COMPUTE X = (I + 0.5) / 8 - 0.5
+        COMPUTE Y = (J - 0.5) / 8
+        CALL "DRAW-TEXT" USING TITLE-TEXT HERE INK
+        ADD INK TO TOTAL
+    END-PERFORM`),
+  nestedouterdyn: rows(`    PERFORM VARYING J FROM 0 BY 1 UNTIL J > K + 8
+    PERFORM VARYING I FROM 0 BY 1 UNTIL I > 81
+        COMPUTE X = (I + 0.5) / 8 - 0.5
+        COMPUTE Y = (J - 0.5) / 8
+        CALL "DRAW-TEXT" USING TITLE-TEXT HERE INK
+        ADD INK TO TOTAL
+    END-PERFORM
+    END-PERFORM`),
   nestedplain: rows(`    PERFORM VARYING J FROM 0 BY 1 UNTIL J > 9
     PERFORM VARYING I FROM 0 BY 1 UNTIL I > 81
         COMPUTE TOTAL = FUNCTION MOD(TOTAL * 3 + 1, 99991)
