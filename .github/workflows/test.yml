@@ -14,3 +14,25 @@ jobs:
       apt: glslang-tools
       node: "22"
       run: npm test
+
+  # Most people on Windows see a page through ANGLE's Direct3D 11 back end, whose shader
+  # compiler (Microsoft's) refuses or crashes on programs that SwiftShader takes. The runner
+  # has no graphics card, so Chrome draws with WARP, Windows' own software Direct3D 11.
+  direct3d:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: The test programs and the stage, on Direct3D 11
+        shell: bash
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1
+          ANGLE=d3d11-warp GPU=1 node --test test/gpu.test.mjs
+      - name: The page and the cob-tour, on Direct3D 11
+        shell: bash
+        run: |
+          python site/build.py --out _site
+          ANGLE=d3d11-warp node site/check.mjs _site
+          ANGLE=d3d11-warp node site/cob-tour/check.mjs _site

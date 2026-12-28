@@ -80,6 +80,7 @@
            CALL "SUM-TEXT" USING PARTS TOTAL
            COMPUTE ANS(14) = TOTAL * 100 + PART-N + PART-F
            PERFORM DRAW-IT
+           PERFORM SETTLED
            GOBACK.
 
        DRAW-IT.
@@ -98,3 +99,75 @@
            COMPUTE Y = 0.45 + B / 20
            CALL "DRAW-TEXT" USING "COBOL" HERE INK
            MOVE INK TO ANS(16).
+
+      *    A test that the IFs round it settle is made once, on a GPU.
+      *    The answers are the ones the tests would give.
+       SETTLED.
+           MOVE 0 TO TOTAL
+           PERFORM VARYING J FROM 0 BY 1 UNTIL J > 9
+               PERFORM VARYING I FROM 0 BY 1 UNTIL I > 81
+                   COMPUTE X = (I + 0.5) / 8 - 0.5 - A
+                   COMPUTE Y = (J - 0.5) / 8
+                   MOVE 0 TO INK
+                   IF Y > 0 AND Y < 1 AND X > 0
+                       EVALUATE TRUE
+                           WHEN X < 7
+                               CALL "DRAW-TEXT" USING "SETTLED"
+                                    HERE INK
+                           WHEN X < 9
+                               ADD 0.5 TO INK
+                       END-EVALUATE
+                   END-IF
+                   COMPUTE TOTAL = FUNCTION MOD(TOTAL * 3
+                                 + INK * 2 + 1, 99991)
+               END-PERFORM
+           END-PERFORM
+           MOVE TOTAL TO ANS(17)
+      *    A write in between, and a CALL that writes, unsettle it.
+           MOVE 0 TO TOTAL
+           COMPUTE X = 2 + B / 100
+           IF X > 1 AND X < 3
+               CALL "WANDER" USING HERE T
+               ADD T TO TOTAL
+               IF X > 1
+                   ADD 10 TO TOTAL
+               END-IF
+               COMPUTE X = X - 3
+               IF X > 1
+                   ADD 100 TO TOTAL
+               END-IF
+           END-IF
+           MOVE TOTAL TO ANS(18)
+      *    So does a loop that writes, even after the test.
+           MOVE 0 TO TOTAL
+           MOVE 5 TO I
+           IF I > 2
+               PERFORM 3 TIMES
+                   IF I > 2
+                       ADD 1 TO TOTAL
+                   END-IF
+                   SUBTRACT 2 FROM I
+               END-PERFORM
+               IF I > 2
+                   ADD 10 TO TOTAL
+               END-IF
+           END-IF
+           MOVE TOTAL TO ANS(19)
+      *    An IF that is settled takes no ELSE, and a test that doesn't
+      *    follow from the ones round it is still made.
+           MOVE 0 TO TOTAL
+           MOVE 4 TO J
+           IF J >= 3 AND J < 9
+               IF J > 2 AND J <= 9
+                   ADD 1 TO TOTAL
+               ELSE
+                   ADD 10 TO TOTAL
+               END-IF
+               IF J > 3
+                   ADD 100 TO TOTAL
+               END-IF
+               IF J NOT = 9 AND J <> 2
+                   ADD 1000 TO TOTAL
+               END-IF
+           END-IF
+           MOVE TOTAL TO ANS(20).
