@@ -1328,7 +1328,8 @@ class Words extends Backend {
   }
   // A number written into an edited picture, a character at a time, by a helper of its own.
   editor(m, ed) {
-    const key = `${m.id}_e_${ed.mask.replace(/[^0-9A-Z]/g, c => `_${c.charCodeAt(0)}`)}`;
+    // GLSL keeps names with two underscores in a row for itself.
+    const key = `${m.id}_e${ed.mask.replace(/[^0-9A-Z]/g, c => `x${c.charCodeAt(0).toString(16)}`)}`;
     if (this.helpers.has(key)) return key;
     this.help(m, 'pb'); this.help(null, 'cob_div');
     const p10 = k => this.num(10 ** k, false), dg = p => `48 + cob_div(x, ${p10(p.w)}) % 10`, fill = this.ed_fill = ed.star ? 42 : 32;

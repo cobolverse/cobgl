@@ -268,4 +268,6 @@ ${pics.map((_, i) => `    MOVE V TO E${i}`).join('\n')}
   assert.equal(show(-1234.5), ' 1,234.50- $1,234.50234CR -1234234.50**1,234.5000/12/34-234$23450');
   assert.equal(show(0.05), '     0.05      $0.05000       0   .05******0.0500/00/00  +0$  005');
   assert.equal(show(0), '     0.00      $0.00000       0      ******0.0000/00/00  +0$  000');
+  const glsl = compile(pixel({ local: `01 SHOWN.\n${pics.map((p, i) => `   05 E${i} PIC ${p}.`).join('\n')}`, body: `${pics.map((_, i) => `    COMPUTE E${i} = PX * 100.25 - 7`).join('\n')}\n    COMPUTE R = FUNCTION ORD(E0(3:1))` })).code;
+  assert.doesNotMatch(glsl, /__/); valid(glsl);
 });
