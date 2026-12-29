@@ -13,7 +13,11 @@ import { compile, pack, scaled } from './cobgl.js';
 import { FULL_SCREEN, SHOW_PICTURE } from './library.js';
 
 const MODES = { triangles: 'TRIANGLES', strip: 'TRIANGLE_STRIP', points: 'POINTS', lines: 'LINES' };
+const times = n => (typeof n === 'function' ? n() : n);     // count and instances may be asked for each frame
 const CULLS = { none: null, back: 'BACK', front: 'FRONT' };
+
+/** A table the page changes in place: { data, version }. */
+const versioned = v => typeof v?.version === 'number' && v.data?.length >= 0;
 
 /** A table's numbers as bytes, if every one of them is a byte over 255, as a picture's colours are: then the
  *  GPU can keep it in a quarter of the room and read back exactly the same numbers. Otherwise null. */
@@ -119,7 +123,7 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
 
   /** Put new programs on the stage. `list` is the source of one pixel program, or passes:
    *  { name, pixel, vertex, count, instances, mode, blend, depth, cull, to, scale, file, vertexFile, indices, first, values }. Passes to the same
-   *  picture draw on top of each other. If one is wrong, all of them stay as they were. */
+   *  picture draw on top of each other. `count` and `instances` may be functions, asked each frame. If one is wrong, all of them stay as they were. */
   function edit(list) {
     list = (Array.isArray(list) ? list : [list]).map(p => typeof p === 'string' ? { pixel: p } : p);
     const next = [], before = built.size;
@@ -195,12 +199,14 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   // A held array has a texture of its own, so that passes can each read a different one under the same name.
   // A held table of bytes over 255, such as a picture's colours, is kept as bytes: a quarter of the memory
   // for the GPU to read, and the same numbers when it reads them.
-  function table(record, sampler, value) {
+  // A { data, version } has a texture of its own too, and goes to the GPU again only when its version is another.
+  function table(record, sampler, given) {
+    const own = versioned(given), value = own ? given.data : given;
     const dims = record.fields[0].dims, k = record.fields.length, w = dims.at(-1), h = dims.slice(0, -1).reduce((a, b) => a * b, 1);
-    const keep = held.has(value), key = keep ? value : record.name;
+    const keep = own || held.has(value), key = own ? given : keep ? value : record.name;
     let t = tables.get(key);
-    if (t && t.from === value && keep) return t.texture;
-    const small = keep && compact && !sampler.int ? bytesOf(value, k, w * h) : null;
+    if (t && t.from === value && keep && t.version === given.version) return t.texture;
+    const small = keep && !own && compact && !sampler.int ? bytesOf(value, k, w * h) : null;
     if (t && (t.w !== w || t.h !== h || t.int !== sampler.int || t.small !== !!small)) { gl.deleteTexture(t.texture); tables.delete(key); t = null; }
     if (!t) {
       if (Math.max(w, h) > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error(`${record.name} is ${w} by ${h}, too big for this GPU.`);
@@ -208,9 +214,14 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       tables.set(key, t = { w, h, int: sampler.int, small: !!small, data: small ? null : new (sampler.int ? Int32Array : Float32Array)(w * h * 4), from: null });
       t.texture = texture(kind, w, h, small ? null : t.data);
     }
-    t.from = value;
+    t.from = value; t.version = given.version;
     unit(0, t.texture);
     if (small) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, small); return t.texture; }
+    // Laid out as the GPU has it already: nothing to copy.
+    if (own && k === 4 && value.length === w * h * 4 && value.constructor === t.data.constructor) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, sampler.int ? gl.RGBA_INTEGER : gl.RGBA, sampler.int ? gl.INT : gl.FLOAT, value);
+      return t.texture;
+    }
     const n = Math.min(w * h * k, value.length);
     t.data.fill(0);
     if (k === 4) for (let i = 0; i < n; i++) t.data[i] = value[i];
@@ -246,7 +257,8 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
   }
 
   /** Draw one frame. `values` maps COBOL names in the LINKAGE SECTIONs to a number, text, or an array for
-   *  a table. A name left out keeps the value it had; a name nobody uses is ignored. `only` is the names
+   *  a table. A table that the page changes in place is { data, version }: it goes to the GPU again only when
+   *  its version is another. A name left out keeps the value it had; a name nobody uses is ignored. `only` is the names
    *  of the passes to draw, for a scene that changes; the others keep their pictures and their storage. */
   function frame(values = {}, { only = null } = {}) {
     if (lost || !passes.length) return;
@@ -333,15 +345,17 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
         else { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, pass.blend === 'add' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE); }
         state.blend = pass.blend;
       }
-      const mode = gl[MODES[pass.mode ?? 'triangles']];
-      if (pass.indices) {
+      const mode = gl[MODES[pass.mode ?? 'triangles']], many = times(pass.instances);
+      if (many === 0) {
+        // Nobody to draw this frame.
+      } else if (pass.indices) {
         // The vertex program's VERTEX-NO is then each number in the list, and the GPU reuses a corner it has just worked out.
-        const from = pass.first ?? 0, count = pass.count ?? pass.indices.length - from, list = elementsOf(pass.indices);
+        const from = pass.first ?? 0, count = times(pass.count) ?? pass.indices.length - from, list = elementsOf(pass.indices);
         if (state.elements !== list) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, list); state.elements = list; }
-        if (pass.instances) gl.drawElementsInstanced(mode, count, gl.UNSIGNED_INT, from * 4, pass.instances); else gl.drawElements(mode, count, gl.UNSIGNED_INT, from * 4);
+        if (many) gl.drawElementsInstanced(mode, count, gl.UNSIGNED_INT, from * 4, many); else gl.drawElements(mode, count, gl.UNSIGNED_INT, from * 4);
       } else {
-        const count = pass.count ?? 3;
-        if (pass.instances) gl.drawArraysInstanced(mode, 0, count, pass.instances); else gl.drawArrays(mode, 0, count);
+        const count = times(pass.count) ?? 3;
+        if (many) gl.drawArraysInstanced(mode, 0, count, many); else gl.drawArrays(mode, 0, count);
       }
       for (const m of turn) m.now ^= 1;
       target.drawn = true;
