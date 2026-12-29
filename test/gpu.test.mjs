@@ -364,3 +364,68 @@ test('a test that the IFs round it settle is made once, and the sign on the wall
   // A float on the GPU may land a pixel the other side of a letter's edge.
   assert.ok(got.filter((v, i) => (v > 1) !== (want[i] > 1)).length <= w * h / 200, 'the letters are where JavaScript puts them');
 });
+
+test('the overlay: boxes, circles, lines, polygons, letters and sprites land where they are told, over what is there', { skip }, async () => {
+  const under = pixel({ body: '    MOVE 0.25 TO R' });
+  const got = await page.evaluate(async src => {
+    const { createOverlay } = await import('/src/overlay.js');
+    const picture = { w: 4, h: 2, data: Float32Array.from([1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0.5, 0, 0, 1, 0.5]) };
+    const ink = createOverlay({ room: 100, sprites: { CHIP: { picture, columns: 2, crisp: true } } }), s = stage(200, 100, { direct: false });
+    must(s.edit([{ pixel: src }, ink.pass()])); s.hold(ink.held());
+    const draw = f => { ink.clear(100, 50); f(ink); s.frame(ink.values()); const px = s.read(); return (x, y) => Array.from(px.slice(((99 - Math.floor(y * 2)) * 200 + Math.floor(x * 2)) * 4, ((99 - Math.floor(y * 2)) * 200 + Math.floor(x * 2)) * 4 + 3)).map(v => Math.round(v * 1000) / 1000); };
+    const out = {};
+    // Places are CSS pixels from the top left, and the picture has two pixels to each.
+    let at = draw(i => i.box(10, 5, 20, 10, '#ffffff').box(40, 5, 20, 10, [0, 1, 0, 0.5]).box(70, 5, 20, 20, '#fff', { line: 2 }));
+    out.box = [at(10.2, 5.2), at(29.7, 14.7), at(9.7, 10), at(30.2, 10), at(20, 4.7), at(50, 10), at(71, 15), at(80, 15)];
+    at = draw(i => i.circle(20, 20, 10, '#fff').box(50, 10, 20, 20, '#fff', { round: 10 }).line(80, 10, 80, 40, '#fff', 4));
+    out.round = [at(20, 20), at(29, 20), at(28, 28), at(60, 20), at(50.5, 10.5), at(80, 25), at(83, 25), at(80, 41)];
+    // An L, hollowed, and the same moved, turned a quarter and doubled.
+    const L = [[0, 0], [4, 0], [4, 6], [8, 6], [8, 10], [0, 10]];
+    at = draw(i => i.push().move(5, 5).polygon(L, '#fff').pop().push().move(60, 10).turn(Math.PI / 2).scale(2).polygon(L, '#fff').pop());
+    out.poly = [at(7, 7), at(11, 8), at(11, 13), at(5.7, 14.5), at(7, 12), at(58, 14), at(56, 20), at(44, 20)];
+    at = draw(i => i.sprite('CHIP', 0, 0, 10, 10).sprite('CHIP', 20, 0, 10, 10, { frame: 1 }).sprite('CHIP', 40, 0, 10, 10, { tint: [0.5, 1, 1, 1] }));
+    out.sprite = [at(5, 5), at(25, 2), at(25, 8), at(45, 5)];
+    // An I in DRAW-TEXT's letters, sixteen high: its stem is dots 2 and 3 of 8 across.
+    at = draw(i => i.text('I', 10, 20, '#fff', { size: 16, base: 'top' }).text('I', 90, 20, '#fff', { size: 16, base: 'top', align: 'right' }));
+    out.text = [at(16, 28), at(11, 28), at(20, 28), at(80, 28), at(16, 35.5)];
+    at = draw(i => { for (let k = 0; k < 2000; k++) i.box(0, 0, 1, 1, '#fff'); });
+    out.full = [ink.count, ink.left];
+    at = draw(() => {}); out.empty = at(0.2, 0.2);
+    return out;
+  }, under);
+  const [w, u] = [[1, 1, 1], [0.25, 0, 0]], close = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 0.01);
+  const want = { box: [w, w, u, u, u, [0.125, 0.5, 0], w, u], round: [w, w, u, w, u, w, u, u], poly: [w, u, w, w, w, w, u, w],
+    sprite: [[1, 0, 0], [0, 1, 0], [0.125, 0, 0.5], [0.5, 0, 0]], text: [w, u, u, w, u] };
+  for (const [k, list] of Object.entries(want)) list.forEach((v, i) => assert.ok(close(got[k][i], v), `${k} ${i}: ${got[k][i]} is not ${v}`));
+  assert.deepEqual(got.full, [1024, 976]);
+  assert.deepEqual(got.empty, u);
+});
+
+test('a font of the browser\'s draws at any size, and input, the loop and close() work in a real page', { skip }, async () => {
+  const got = await page.evaluate(async src => {
+    const [{ createOverlay, createFont }, { createInput }, { createLoop }, { createStage }] = await Promise.all(['overlay', 'input', 'clock', 'stage'].map(n => import(`/src/${n}.js`)));
+    const c = document.createElement('canvas'); c.style.cssText = 'position:fixed;left:20px;top:10px;width:200px;height:100px'; document.body.append(c);
+    const s = createStage(c, { pixelRatio: 2, direct: true }), ink = createOverlay({ fonts: { BODY: createFont({ family: 'sans-serif', weight: 700 }) } }), input = createInput(c);
+    s.hold(ink.held()); must(s.edit([{ pixel: src }, ink.pass()]));
+    const lit = [];
+    for (const size of [12, 24, 80]) { ink.clear(200, 100).text('H', 10, 90, '#fff', { size }); s.frame(ink.values()); lit.push(s.read().filter((v, i) => i % 4 === 1 && v > 0.5).length / size ** 2); }
+    window.t = { s, ink, input, lit, direct: s.direct, polls: [] };
+    window.t.loop = createLoop(({ step }) => { const now = input.poll(); window.t.polls.push({ x: now.x, y: now.y, clicked: now.clicked, dx: now.dx, wheel: now.wheel, w: now.key('KeyW'), step, v: input.values() }); });
+    window.t.loop.start();
+    return { lit, direct: s.direct };
+  }, pixel({ body: '    MOVE 0 TO R' }));
+  assert.equal(got.direct, true);
+  assert.ok(got.lit.every(v => v > 0.5 && Math.abs(v / got.lit[2] - 1) < 0.25), `the letter covers as much for its size at any size: ${got.lit}`);
+  await page.mouse.move(70, 60); await page.mouse.down(); await page.mouse.up();
+  await page.waitForFunction(() => t.polls.some(p => p.clicked));
+  await page.mouse.down(); await page.mouse.move(100, 60, { steps: 3 }); await page.mouse.up(); await page.mouse.wheel(0, 120); await page.keyboard.down('w');
+  await page.waitForFunction(() => t.polls.some(p => p.wheel) && t.polls.at(-1).w);
+  const end = await page.evaluate(() => {
+    t.loop.stop(); t.input.close(); t.s.close(); t.s.frame(); document.querySelector('canvas').remove();
+    const click = t.polls.find(p => p.clicked);
+    return { clicks: t.polls.filter(p => p.clicked).length, click, dx: t.polls.reduce((n, p) => n + p.dx, 0), wheel: t.polls.reduce((n, p) => n + p.wheel, 0), steps: t.polls.every(p => p.step >= 0 && p.step <= 0.1), lost: t.s.gl.isContextLost() };
+  });
+  await page.keyboard.up('w');
+  assert.deepEqual([end.clicks, end.click.x, end.click.y, end.dx, end.wheel, end.steps, end.lost], [1, 50, 50, 30, 120, true, true]);
+  assert.deepEqual([end.click.v['POINTER-X'], end.click.v['POINTER-Y']], [100, 100]);
+});

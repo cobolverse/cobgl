@@ -360,8 +360,10 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; });
-  canvas.addEventListener('webglcontextrestored', () => { lost = false; passes = []; start(); edit(given); });
+  const losing = e => { e.preventDefault(); lost = true; };
+  const restored = () => { lost = false; passes = []; start(); edit(given); };
+  canvas.addEventListener('webglcontextlost', losing);
+  canvas.addEventListener('webglcontextrestored', restored);
   start();
 
   return {
@@ -380,6 +382,13 @@ export function createStage(canvas, { books = {}, programs = {}, pixelRatio = Ma
       for (const x of externals.values()) drop(x);
       for (const p of pictures.values()) drop(p);
       externals.clear(); pictures.clear();
+    },
+    /** Take the stage down and give the GPU its memory back. The canvas can't have another stage after it. */
+    close() {
+      canvas.removeEventListener('webglcontextlost', losing);
+      canvas.removeEventListener('webglcontextrestored', restored);
+      lost = true; passes = []; given = [];
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
     /** Whether the last frame was drawn straight on the canvas (`direct`), with no picture in between. */
     get direct() { return wentStraight; },
