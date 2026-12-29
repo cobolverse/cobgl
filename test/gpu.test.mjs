@@ -281,6 +281,39 @@ test('a pass with depth keeps the nearest triangle, whatever the order, and cull
   assert.match(got[1], /no cull called sideways/);
 });
 
+test('a { data, version } goes to the GPU when its version changes, two passes read two of them, and instances can be a function', { skip }, async () => {
+  const table = '01 LEVELS.\n   05 LEVEL-ROW OCCURS 2 TIMES.\n      10 LEVEL-CELL OCCURS 2 TIMES.\n         15 LEVEL-A COMP-1.\n         15 LEVEL-B COMP-1.\n         15 LEVEL-C COMP-1.\n         15 LEVEL-D COMP-1.';
+  const read = pixel({ link: table, body: '    COMPUTE R = LEVEL-A(1, 1) * 100 + LEVEL-D(2, 2)' });
+  const dot = card(`IDENTIFICATION DIVISION.
+PROGRAM-ID. V.
+DATA DIVISION.
+LINKAGE SECTION.
+01 VERTEX.
+   05 VERTEX-NO PIC S9(9) COMP-5.
+   05 INSTANCE-NO PIC S9(9) COMP-5.
+01 PLACE.
+   05 PLACE-X COMP-1.
+   05 PLACE-Y COMP-1.
+PROCEDURE DIVISION USING VERTEX PLACE.
+MAIN-LINE.
+    MOVE -1 TO PLACE-X PLACE-Y
+    IF VERTEX-NO = 1 MOVE 3 TO PLACE-X END-IF
+    IF VERTEX-NO = 2 MOVE 3 TO PLACE-Y END-IF
+    GOBACK.`);
+  const got = await page.evaluate(([src, v]) => {
+    const s = stage(1, 1), out = [], sent = []; const send = s.gl.texSubImage2D.bind(s.gl); s.gl.texSubImage2D = (...a) => { sent.push(1); send(...a); };
+    const make = (a, d) => { const data = new Float32Array(16); data[0] = a; data[15] = d; return { data, version: 0 }; };
+    const one = make(1, 2), two = make(3, 4); let many = 1;
+    must(s.edit([{ name: 'A', pixel: src, vertex: v, values: { LEVELS: one }, instances: () => many, blend: 'add' }, { name: 'B', pixel: src, values: { LEVELS: two }, blend: 'add' }, { name: 'C', pixel: src, values: { LEVELS: one }, blend: 'add' }]));
+    const look = () => { sent.length = 0; s.frame(); out.push(red(s)[0], sent.length); };
+    look(); look();
+    one.data[0] = 5; look(); one.version++; look();
+    many = 0; look(); many = 3; look();
+    return out;
+  }, [read, dot]);
+  assert.deepEqual(got, [102 + 304 + 102, 2, 508, 0, 508, 0, 502 + 304 + 502, 1, 304 + 502, 0, 502 * 3 + 304 + 502, 0]);
+});
+
 test('hold() sends a table to the GPU once, and again only when it is a new array', { skip }, async () => {
   const got = await page.evaluate(src => {
     const s = stage(1, 1); must(s.edit(src));
