@@ -124,6 +124,44 @@ An 88 with `THRU` under an item gives its dial a range, for a slider:
 `src/sound.js` turns a Web Audio node into the values of `BASS`, `MID`, `TREBLE`, `LOUDNESS`, `BEAT` and the tables `SPECTRUM` and `WAVE`:
 `const ear = listen(node)`, then `stage.frame({ CLOCK, ...ear.read() })`.
 
+## Input, time and an overlay
+
+Three small modules for a page that people touch. [cob3d](https://github.com/cobolverse/cob3d) uses the same three, so a 3D
+scene and what is drawn over it share one canvas, one frame and one pointer:
+
+```js
+import { createStage } from './cobgl/src/stage.js';
+import { createInput } from './cobgl/src/input.js';
+import { createLoop } from './cobgl/src/clock.js';
+import { createOverlay, createFont, loadPicture } from './cobgl/src/overlay.js';
+
+const stage = createStage(canvas, { direct: true }), input = createInput(canvas);
+const ink = createOverlay({ fonts: { BODY: createFont({ family: 'system-ui' }) }, sprites: { SHIP: await loadPicture('ship.png') } });
+stage.hold(ink.held());
+stage.edit([{ pixel: sky }, ink.pass()]);                    // the overlay goes last
+createLoop(({ seconds, step }) => {
+  const now = input.poll();                                  // everything since the last frame
+  ink.clear(canvas.clientWidth, canvas.clientHeight);
+  ink.box(20, 20, 180, 44, '#0b1020cc', { round: 8 }).text('Launch', 110, 42, '#ffffff', { size: 18, align: 'center', base: 'middle' });
+  ink.region('LAUNCH', 20, 20, 180, 44);
+  if (now.clicked && ink.at(now.x, now.y) === 'LAUNCH') launch();
+  stage.frame({ CLOCK: seconds, ...input.values(), ...ink.values() });
+}).start();
+```
+
+| | |
+|---|---|
+| `createInput(canvas, { grab, wheel })` | mouse, pen, touch and keys as one pointer. `poll()`, once a frame, gives `x`, `y` (CSS pixels from the top left), `down`, `pressed`, `released`, `clicked` (a press that didn't move), `dragging`, `dx`, `dy`, `wheel`, `pinch`, `fingers`, and `key(code)`, `hit(code)` and `axis(less, more)`. `values()` is the same for COBOL: `POINTER-X` and `POINTER-Y` in pixels as `01 PIXEL` has them, `POINTER-ON`, `POINTER-DOWN`, `POINTER-CLICKED`, `POINTER-MOVED-X`, `POINTER-MOVED-Y` and `WHEEL-TURNED` |
+| `createLoop(draw, { longest, every, tick })` | calls `draw({ seconds, step, frame })` for each frame. `step` is the time since the last one, at most `longest`, so nothing leaps when a tab comes back. `tick(every)` is called at a fixed step, for a simulation |
+| `createOverlay({ room, fonts, sprites })` | `box`, `circle`, `ellipse`, `line`, `path`, `polygon`, `text`, `measure` and `sprite`, in CSS pixels from the top left, with `push`, `pop`, `move`, `turn`, `scale` and `fade`. A mark is a row of a COBOL table, and all of them are one draw. The COBOL, `MARK` and `PEN`, works out how much of each pixel a mark covers, so edges are smooth at any size. When it is full it draws no more, and `left` says how many it left out |
+| `region(id, ...)`, `at(x, y)` | what a click was for: the panel, or what is behind it |
+| `createFont({ family, weight })` | letters of any font the browser has, that stay sharp at any size. Without one, the overlay uses `DRAW-TEXT`'s. It draws a character at a time: no kerning, and no scripts that join their letters |
+| `loadPicture(url)` | a picture for `sprites`, decoded while the page goes on. `{ picture, columns, rows, crisp }` makes a sheet of frames of it |
+| `stage.close()` | gives the GPU its memory back |
+
+A frame begins and ends inside `stage.frame()`, which also clears the pictures and follows the canvas's size, so there is nothing
+to call for those.
+
 ## What COBOL means on a GPU
 
 | COBOL | GPU |
@@ -219,6 +257,8 @@ Paragraphs run one after another, as COBOL's do, and `WORKING-STORAGE` is ordina
 work in `COMP-5`. It doesn't yet do numbers in `DISPLAY` form, big-endian `COMP`, `DISPLAY` of a number, `STRING`, `GO TO` or files; those are
 errors with a line number. It is the compiler behind an HTCPCP coffee pot written in COBOL, an HTTP server
 whose answers match GnuCOBOL's byte for byte.
+
+Changing the code? [`AGENTS.md`](AGENTS.md) says where things are, what to run and what to keep to, for people and for AI agents.
 
 ## How do we know it's right?
 
