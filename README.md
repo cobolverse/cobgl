@@ -258,6 +258,8 @@ work in `COMP-5`. It doesn't yet do numbers in `DISPLAY` form, big-endian `COMP`
 errors with a line number. It is the compiler behind an HTCPCP coffee pot written in COBOL, an HTTP server
 whose answers match GnuCOBOL's byte for byte.
 
+Changing the code? [`AGENTS.md`](AGENTS.md) says where things are, what to run and what to keep to, for people and for AI agents.
+
 ## How do we know it's right?
 
 GnuCOBOL says so. [`test/language.cob`](test/language.cob), [`test/bytes.cob`](test/bytes.cob), [`test/calls.cob`](test/calls.cob)
