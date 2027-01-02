@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import { compile, withDial, pack, scaled, readFixed, CobolError } from '../src/cobgl.js';
 import { LIBRARY } from '../src/library.js';
@@ -277,14 +278,15 @@ test('measure hears bass, and a beat only when it jumps', () => {
 });
 
 test('the command line', () => {
-  const cli = new URL('../bin/cobgl.mjs', import.meta.url).pathname, eg = f => new URL('../examples/' + f, import.meta.url).pathname;
+  const local = f => fileURLToPath(new URL(f, import.meta.url));
+  const cli = local('../bin/cobgl.mjs'), eg = f => local('../examples/' + f);
   const run = (...a) => spawnSync(process.execPath, [cli, ...a], { encoding: 'utf8' });
   assert.match(run(eg('PLASMA.cob')).stdout, /^#version 300 es/);
   const ok = run('--check', eg('PLASMA.cob'), eg('TRIANGLE.cob'));
   assert.equal(ok.status, 0); assert.equal(ok.stdout, ''); assert.match(ok.stderr, /TRIANGLE, \d+ lines/);
-  const lib = ['-I', new URL('programs', import.meta.url).pathname], calls = new URL('calls.cob', import.meta.url).pathname;
+  const lib = ['-I', local('programs')], calls = local('calls.cob');
   assert.equal(run('-t', 'js', ...lib, calls).status, 0); assert.equal(run('-t', 'js', calls).status, 1);
-  const bad = run(new URL('driver.cob', import.meta.url).pathname);
+  const bad = run(local('driver.cob'));
   assert.equal(bad.status, 1); assert.match(bad.stderr, /driver\.cob:\d+: /);
   assert.equal(run().status, 2); assert.equal(run('nowhere.cob').status, 2);
 });
